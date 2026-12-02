@@ -1,5 +1,6 @@
 # Builds the ncm_http telnet firmware for the Raspberry Pi Pico and Pico 2
-# and runs the host tests, on every push and pull request.
+# and the Pimoroni Tiny 2040 and Tiny 2350, and runs the host tests, on
+# every push and pull request.
 #
 # Pushing a tag that starts with "v" also publishes a GitHub release with the
 # .uf2 files and their checksums attached:
@@ -24,11 +25,22 @@ env:
 
 jobs:
   firmware:
-    name: ncm_http telnet (${{ matrix.board }})
+    name: ncm_http telnet (${{ matrix.name }})
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        board: [pico, pico2]
+        include:
+          - name: pico
+            board: pico
+          - name: pico2
+            board: pico2
+          # One file for the 2 MB and 8 MB versions
+          - name: tiny2040
+            board: pimoroni_tiny2040_2mb
+          # The board header leaves out the active-low RGB LED
+          - name: tiny2350
+            board: pimoroni_tiny2350
+            flags: -DPICO_DEFAULT_LED_PIN_INVERTED=1
 
     steps:
       - uses: actions/checkout@v4
@@ -50,14 +62,14 @@ jobs:
       - name: Build
         run: |
           cmake -S examples/ncm_http -B build -G Ninja \
-            -DPICO_BOARD=${{ matrix.board }} -DHTTP_CONSOLE=telnet
+            -DPICO_BOARD=${{ matrix.board }} -DHTTP_CONSOLE=telnet ${{ matrix.flags }}
           cmake --build build
-          cp build/ncm_http.uf2 "ncm_http_telnet_${{ matrix.board }}.uf2"
+          cp build/ncm_http.uf2 "ncm_http_telnet_${{ matrix.name }}.uf2"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ncm_http_telnet_${{ matrix.board }}
-          path: ncm_http_telnet_${{ matrix.board }}.uf2
+          name: ncm_http_telnet_${{ matrix.name }}
+          path: ncm_http_telnet_${{ matrix.name }}.uf2
           if-no-files-found: error
 
   host-tests:
@@ -102,12 +114,16 @@ jobs:
           |---|---|
           | \`ncm_http_telnet_pico.uf2\` | Raspberry Pi Pico (RP2040) |
           | \`ncm_http_telnet_pico2.uf2\` | Raspberry Pi Pico 2 (RP2350) |
+          | \`ncm_http_telnet_tiny2040.uf2\` | Pimoroni Tiny 2040, 2 MB or 8 MB (RP2040) |
+          | \`ncm_http_telnet_tiny2350.uf2\` | Pimoroni Tiny 2350 (RP2350) |
 
           **Flash:** hold BOOTSEL while plugging in, then copy the \`.uf2\` to the drive that appears.
 
           **Host:** share the host's network with the new USB adapter first ([HOST_SETUP.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/HOST_SETUP.md)).
 
-          **Connect:** \`telnet rp2040.local\` (Pico) or \`telnet rp2350.local\` (Pico 2); the page is at \`http://rp2040.local/\` or \`http://rp2350.local/\`. Without mDNS, find the address with \`ip neigh\` or \`arp -a\`. Esc then a key opens the console menu.
+          **Connect:** \`telnet rp2040.local\` (RP2040 boards) or \`telnet rp2350.local\` (RP2350 boards); the page is at \`http://rp2040.local/\` or \`http://rp2350.local/\`. Without mDNS, find the address with \`ip neigh\` or \`arp -a\`. Esc then a key opens the console menu.
+
+          On the Tiny boards the RGB LED shows the stage: red no link, blue waiting for a lease, green serving; it blinks until the clock is set, then stays on.
 
           No authentication on either service: keep the device behind the host's NAT.
 

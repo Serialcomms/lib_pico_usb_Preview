@@ -65,7 +65,8 @@ warning-free for both chips.
 
 To try it without building anything, each
 [release](../../releases) carries `examples/ncm_http` with the telnet
-console, prebuilt for the Raspberry Pi Pico and Pico 2. Releases are built
+console, prebuilt for the Raspberry Pi Pico and Pico 2 and the Pimoroni
+Tiny 2040 and Tiny 2350. Releases are built
 from source by `.github/workflows/build.yml` when a `v*` tag is pushed.
 
 ```cmake
