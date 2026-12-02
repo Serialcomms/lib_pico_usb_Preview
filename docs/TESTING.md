@@ -1,0 +1,68 @@
+# Testing
+
+Two checks run without a board, from the repository root:
+
+```sh
+test/syntax_check.sh ~/pico-sdk     # clang, Cortex-M0+ and Cortex-M33, -Wall -Wextra
+test/host/run.sh ~/pico-sdk         # PC build with a simulated controller
+```
+
+Both include the lwIP layer when the SDK's lwIP submodule is fetched, and
+skip it with a note otherwise.
+
+The host tests use the default compile-time options; test non-default
+configurations separately:
+
+```sh
+CC='cc -DPICO_USB_NCM_NTB_IN_SIZE=4096 -DPICO_USB_NCM_NTB_OUT_SIZE=4096' \
+    test/host/run.sh ~/pico-sdk
+```
+
+## Syntax check
+
+`syntax_check.sh` compiles every library and example source for both
+chips, and fails on `memcpy()` into USB DPRAM. It once caught a `%` in a
+CSS string passed as a `printf` format in `ncm_http`, which gcc built
+silently.
+
+## Host tests
+
+`test/host/test_main.c` builds the core and class drivers with the system
+compiler against a model of the controller's registers and DPRAM, then acts
+as the host.
+
+* **Core, CDC, HID:** bus reset; every standard request Windows, macOS and
+  Linux send during enumeration; string descriptors and zero-length-packet
+  edge cases; STALL of unsupported requests; endpoint halt; HID GET/SET_REPORT
+  and IDLE; CDC line coding, control lines, break and SERIAL_STATE; bulk
+  transfer through both buffers with data toggle checks; receive flow
+  control; zero-length OUT; Microsoft OS descriptors; suspend/resume;
+  re-enumeration.
+* **NCM:** alone and composite with CDC and HID; `GET_NTB_PARAMETERS`;
+  alternate settings; NTB transmit of one frame, several aggregated, an
+  exact-MTU frame and an exact multiple of 64 bytes; NTB receive of valid
+  blocks and about thirty malformed ones; flow control with nothing lost;
+  bus reset and suspend/resume during traffic.
+* **Packet filter:** nothing filtered until `SET_ETHERNET_PACKET_FILTER`,
+  each of the five bits honoured, filter forgotten on reconfiguration.
+* **lwIP layer:** netif MTU, address and link state (link changes reach
+  lwIP only from the poll function); `claim_frame` dispatch both ways; a
+  claim-everything build with no netif; ARP and ping end to end with
+  checksums; the DHCP client against a fake server, including option 42,
+  restarting discovery, and restarting with the link.
+* **ncm_http's `http_server.c`:** requests split at every byte; bare LF and
+  CRLF; query strings; 404, `HEAD` and 405; over-long paths rejected rather
+  than truncated; a client that never finishes its headers; responses
+  handed out in pieces across the header/body seam; refused writes; page
+  truncation; finite connection slots returned when a client vanishes.
+
+Not covered: `ncm_http`'s lwIP callbacks in `main.c`, since the simulator
+has no TCP peer; they are covered on hardware.
+
+Everything runs clean under AddressSanitizer and UBSan, which is the real
+check behind the malformed-block, malformed-DHCP and truncation cases.
+
+Every HTTP server test has been seen to fail: faults were introduced into
+`http_server.c` one at a time and the suite run against each. That found
+three tests that passed against broken code and one that crashed the suite.
+A test never seen to fail is not evidence.

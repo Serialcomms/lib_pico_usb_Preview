@@ -1,0 +1,39 @@
+/*
+ * Copyright (c) 2026 Serialcomms (GitHub).
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * usb_device_init_on_core1(): give core 1 the job of servicing USB.
+ */
+
+#include "pico/multicore.h"
+#include "hardware/sync.h"
+
+#include "pico_usb/usb_multicore.h"
+
+static const usb_device_config_t *core1_config;
+static volatile bool core1_ready;
+
+/* Core 1: initialise the device, so that the USB interrupt is enabled
+ * here, then sleep until each interrupt */
+static void core1_usb_service(void) {
+    usb_device_init(core1_config);
+
+    core1_ready = true;
+    __sev();                            /* wake core 0, waiting below */
+
+    for (;;) {
+        __wfi();
+    }
+}
+
+void usb_device_init_on_core1(const usb_device_config_t *config) {
+    core1_config = config;
+    core1_ready = false;
+
+    multicore_launch_core1(core1_usb_service);
+
+    while (!core1_ready) {
+        __wfe();
+    }
+}

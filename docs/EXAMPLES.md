@@ -1,0 +1,133 @@
+# Examples
+
+Each example is a Raspberry Pi Pico VS Code extension project: open the
+example's own folder (not the repository root), pick the board, build. From
+the command line:
+
+```sh
+cd examples/cdc_serial
+cmake -B build -DPICO_BOARD=pico2   # or pico, pico_w, pimoroni_pico_plus2_rp2350 ...
+cmake --build build
+```
+
+The link prints flash and RAM use. The network examples need the host set
+up first: [HOST_SETUP.md](HOST_SETUP.md).
+
+Contents:
+
+1. [cdc_serial](#1-cdc_serial)
+2. [hid_joystick](#2-hid_joystick)
+3. [ncm_raw](#3-ncm_raw)
+4. [ncm_ntp](#4-ncm_ntp)
+5. [ncm_http](#5-ncm_http)
+6. [ncm_iperf](#6-ncm_iperf)
+
+---
+
+## 1. cdc_serial
+
+A COM port / `ttyACM` / `cu.usbmodem` that echoes input and prints a status
+line every five seconds. Press Esc, then `s` statistics, `c` line coding,
+`l` LED, `d` / `r` toggle DCD / DSR, or `b` reboot to BOOTSEL. Keys only
+act when typed singly, so pasted text never triggers them.
+`-DCDC_BOOTSEL_ON_1200_BAUD=1` adds the 1200-baud BOOTSEL reset, so
+`picotool load -f` needs no button. `-DUSB_CONNECT_DELAY_MS=N` (also in
+`ncm_http`) waits N ms before connecting to the bus, standing in for slow
+application setup.
+
+## 2. hid_joystick
+
+A 4-axis, 16-button joystick that drives itself: the stick traces a circle
+and the buttons press in turn.
+
+## 3. ncm_raw
+
+A USB Ethernet adapter that answers ARP and ping by hand, with no TCP/IP
+stack: `ping 192.168.7.1`. A CDC console shows counters. The host needs a
+static address; the header comment has the commands for each OS. This is
+the example for debugging the frame layer.
+
+## 4. ncm_ntp
+
+The device takes a DHCP lease from the host's shared or bridged network,
+resolves an NTP server by name or takes one from DHCP option 42, and sets
+the always-on timer from the reply. The clock survives a warm reset, so a
+board told the time once still reports it if the network fails later.
+
+## 5. ncm_http
+
+`ncm_ntp` plus a web server on TCP 80. One self-refreshing page shows the
+clock and its source, board ID, MAC, chip and versions, the lease, frame
+and HTTP counters, lwIP heap and on-chip temperature. It loads nothing
+external (no CDN, script or favicon), since the device behind NAT cannot
+reach one.
+
+The page is at `http://rp2350.local/` (or `rp2040.local`) through mDNS, or
+at the device's IP address shown on the console. Only the host can reach it
+under NAT; [HOST_SERVER_ACCESS.md](HOST_SERVER_ACCESS.md) covers reaching
+it from elsewhere.
+
+It uses lwIP's raw TCP API rather than `pico_lwip_http`, whose static
+filesystem suits nothing here. The HTTP logic is in `http_server.c` with no
+lwIP in it, so the host tests can call it.
+
+Configure-time options:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `HTTP_PORT` | 80 | TCP port |
+| `HTTP_REFRESH_SECONDS` | 5 | Page auto-refresh; 0 turns it off |
+| `HTTP_MAX_CONNECTIONS` | 3 | Connection slots; a browser opens two or three, each costs a page buffer |
+| `HTTP_BODY_MAX` | 3584 | Page buffer per slot; the page is about 2.2 KB |
+| `HTTP_WRITE_CHUNK_MAX` | `TCP_MSS` | Cap on one `tcp_write`; set small to exercise split writes |
+| `HTTP_TEMPERATURE` | 1 | Show the on-chip temperature; 0 leaves out the ADC |
+| `HTTP_MDNS_NAME` | `rp2040` / `rp2350` | mDNS name, one label without `.local`; empty leaves mDNS out |
+| `HTTP_CONSOLE` | `usb` | `telnet`: console on TCP port 23 instead of a USB serial port; `tcp`: the same, raw, for `nc` |
+
+Example: `cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1`.
+
+## 6. ncm_iperf
+
+`ncm_ntp`'s network half with lwIP's `lwiperf`: a listener on TCP 5001,
+and a keypress that runs a test towards the lease's gateway (the host,
+under ICS or NAT). `IPERF_CONSOLE` selects `usb` (default), `uart` or
+`none`.
+
+* It speaks **iPerf 2, not iperf3**. Install `iperf`.
+* Full-speed USB carries at most 19 × 64-byte bulk transactions per 1 ms
+  frame: **9728 kbit/s is the ceiling**, and 6 to 9 Mbit/s is the link
+  working properly. The result line gives the percentage of that ceiling.
+
+It is the only example that overrides the library's lwIP settings: the
+default 2 × MSS window caps throughput at about 4.4 Mbit/s on the measured
+5.35 ms round trip. `iperf_lwipopts.h` explains, and says what not to copy:
+the tuning suits one saturating stream, and `LWIP_DHCP_GET_NTP_SRV 0` would
+break `ncm_ntp`. The NCM block sizes in `usb_config.h` do generalise.
+
+### Results
+
+Measured on Ubuntu, RP2350, every TCP segment full, nothing retransmitted
+or dropped: best of the sweep **6568 kbit/s host to device (68% of the
+ceiling) and 7656 device to host (79%)**; repeat runs gave 6496 and 7712,
+within 0.4%. Transmit beats receive because the transmit path is this
+library's code, while receive takes what the host's `cdc_ncm` driver sends.
+
+* **TCP window:** saturates at 8 × MSS. Halving to the library's 2 × MSS
+  costs 33% inbound.
+* **TX queue:** the 2048 default holds one frame, which prevents
+  aggregation on transmit and costs 5.7% outbound.
+* **NTB IN:** 8192 gains 3.4% outbound. NTB size does not help receive.
+* **NTB OUT:** knee at 4096; the 2048 default costs 3.5% inbound, because
+  Linux puts two datagrams in a 4096 block and declines a third.
+* **Measured optimum:** `NTB_IN 8192 / NTB_OUT 4096 / TX_QUEUE 8192`.
+* **CPU:** interrupt core placement changes nothing; an RP2040 at 200 MHz
+  instead of 125 gains 2 to 4%. An RP2350 at 150 MHz beats an RP2040 at
+  200 MHz by 11.3% outbound.
+* **CDC console:** costs about 11% inbound against a no-console build.
+* **RP2040-E15 workaround:** costs nothing measurable. Tiny 2040 at
+  125 MHz, on and off: 6832 kbit/s out both times, 6544 and 6528 in.
+
+Software levers are exhausted; the rest is USB frame timing and host
+scheduling. Hosts other than Ubuntu are untested.
+
+Example: `cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1`.

@@ -1,0 +1,341 @@
+# Using lib_pico_usb
+
+Adding the library to a project, the class APIs, configuration, and
+interrupt context. Abbreviations are in the [glossary](GLOSSARY.md).
+
+Contents:
+
+1. [Adding it to a project](#1-adding-it-to-a-project)
+2. [Serial port](#2-serial-port)
+3. [HID](#3-hid)
+4. [USB Ethernet, raw frames](#4-usb-ethernet-raw-frames)
+5. [TCP/IP on the device](#5-tcpip-on-the-device)
+6. [Configuration](#6-configuration)
+7. [Interrupt context](#7-interrupt-context)
+8. [Choosing the core for USB interrupts](#8-choosing-the-core-for-usb-interrupts)
+9. [Rebooting](#9-rebooting)
+10. [Starting up without timing assumptions](#10-starting-up-without-timing-assumptions)
+11. [Console over the network](#11-console-over-the-network)
+
+---
+
+## 1. Adding it to a project
+
+```cmake
+set(SKIP_TINYUSB 1)                 # before include(pico_sdk_import.cmake)
+include(pico_sdk_import.cmake)
+...
+add_subdirectory(path/to/lib_pico_usb)
+
+target_link_libraries(my_app pico_stdlib pico_usb_cdc)   # and/or pico_usb_hid,
+                                                         # pico_usb_ncm,
+                                                         # pico_usb_ncm_lwip
+
+pico_enable_stdio_usb(my_app 0)     # must be off: that would pull in TinyUSB
+pico_enable_stdio_uart(my_app 0)    # off if printf should go over USB only
+```
+
+`SKIP_TINYUSB` is optional but recommended: the SDK then leaves TinyUSB out
+entirely, and a stray `pico_enable_stdio_usb(my_app 1)` is ignored rather
+than linking a second USB stack. All the examples set it.
+
+Register class instances, then call `usb_device_init()`. Registering
+several gives a composite device; interface and endpoint numbers, string
+indices and the interface association descriptors Windows needs are worked
+out by the core.
+
+## 2. Serial port
+
+```c
+#include "pico_usb/usb_device.h"
+#include "pico_usb/usb_cdc.h"
+
+static usb_cdc_t serial;
+
+int main(void) {
+    static const usb_device_config_t config = {
+        .vendor_id = 0x2E8A, .product_id = 0x000A, .device_version = 0x0100,
+        .manufacturer = "Me", .product = "My device", .max_power_ma = 100,
+    };
+
+    usb_cdc_init(&serial, NULL);        // register class instances first
+    usb_cdc_stdio_init(&serial);        // optional: bind printf / getchar
+    usb_device_init(&config);           // then start the device
+
+    while (true) {
+        if (usb_cdc_connected(&serial)) {
+            printf("hello\n");
+        }
+        sleep_ms(1000);
+    }
+}
+```
+
+## 3. HID
+
+```c
+static usb_hid_t gamepad;
+
+static const usb_hid_config_t hid_config = {
+    .report_descriptor = report_descriptor,
+    .report_descriptor_length = sizeof(report_descriptor),
+    .poll_interval_ms = 10,
+    .in_packet_size = sizeof(my_report_t),
+};
+
+usb_hid_init(&gamepad, &hid_config);
+usb_device_init(&config);
+...
+if (usb_hid_ready(&gamepad)) {
+    usb_hid_send_report(&gamepad, 0, &report, sizeof(report));
+}
+```
+
+## 4. USB Ethernet, raw frames
+
+```c
+static usb_ncm_t net;
+
+usb_ncm_init(&net, NULL);               // MAC from the board's unique id
+usb_device_init(&config);
+...
+uint8_t frame[PICO_USB_NCM_MTU];
+
+while (usb_ncm_frame_available(&net)) {
+    uint16_t len = usb_ncm_read_frame(&net, frame, sizeof(frame));
+    ...                                 // handle it, maybe reply
+    usb_ncm_write_frame(&net, reply, reply_len);
+}
+```
+
+The host loads its in-box NCM driver on Linux, macOS and Windows. Frames
+can also be taken in the interrupt through a callback. Either way, when
+there is nowhere to put a frame the host is NAKed rather than the frame
+dropped. `examples/ncm_raw` answers ARP and ping by hand with this API.
+
+## 5. TCP/IP on the device
+
+`pico_usb_ncm_lwip` puts lwIP on the frames. By default the device takes a
+DHCP lease from the host's network, as `ncm_ntp` and `ncm_http` do. With a
+fixed address (`PICO_USB_NCM_LWIP_ADDRESSING=0`, untested on hardware):
+
+```c
+#include "pico_usb/usb_ncm_lwip.h"
+
+static usb_ncm_t net;
+
+static const usb_ncm_lwip_config_t lwip_config = {
+    .address = { 192, 168, 7, 1 },      // netmask 255.255.255.0, no gateway
+    .hostname = "pico-ncm",
+};
+
+usb_ncm_init(&net, NULL);
+usb_ncm_lwip_init(&net, &lwip_config);   // installs its own callbacks
+usb_device_init(&config);
+
+while (true) {
+    usb_ncm_lwip_poll();                // frames in, lwIP's timers, link state
+    ...                                 // the rest of the application
+}
+```
+
+**Fetch lwIP first.** It is an SDK submodule, and without it CMake reports
+lwIP as missing rather than un-fetched:
+
+```sh
+git -C $PICO_SDK_PATH submodule update --init lib/lwip
+```
+
+**`NO_SYS=1`.** lwIP has no locking, so every lwIP call must come from the
+main loop, never an interrupt. `usb_ncm_lwip_poll()` uses the polled frame
+API for this reason. Anything that blocks the main loop stalls the network;
+frames are held and the host NAKed, not lost.
+
+**lwIP consumes frames; it does not own the interface.** Every received
+frame goes to an optional `claim_frame` callback first, and only unclaimed
+frames reach lwIP. That lets an application handle non-IP protocols such as
+DECnet or LAT. Claiming everything with `no_netif` set gives a raw frame
+bridge with no stack.
+
+**SNTP and DHCP option 42.** NTP servers from the lease are off by
+default, because lwIP then calls `dhcp_set_ntp_servers()`, which only an
+SNTP client defines. An application with SNTP turns them on in a header
+named by `PICO_USB_NCM_LWIPOPTS_EXTRA`, as `examples/ncm_ntp` does:
+
+```c
+#undef LWIP_DHCP_GET_NTP_SRV
+#define LWIP_DHCP_GET_NTP_SRV       1
+```
+
+The library's `lwipopts.h` comments every non-default option and lists what
+to raise for throughput. lwIP costs about 36 KB flash and 29 KB RAM, so
+`pico_usb_ncm` and `pico_usb_ncm_lwip` are separate targets.
+
+## 6. Configuration
+
+Every option in `include/pico_usb/usb_config.h` can be overridden from
+CMake. The table lists the ones most often changed; `usb_config.h`
+documents them all.
+
+```cmake
+target_compile_definitions(my_app PRIVATE
+    PICO_USB_CDC_TX_BUFFER_SIZE=4096
+    PICO_USB_CDC_RESET_TO_BOOTSEL_ON_1200_BAUD=1
+)
+```
+
+| Option | Default | Purpose |
+|---|---|---|
+| `PICO_USB_CDC_TX_BUFFER_SIZE` / `RX_BUFFER_SIZE` | 1024 | Ring buffer sizes (powers of two) |
+| `PICO_USB_CDC_MANUAL_SERIAL_STATE` | 0 | 0: DCD and DSR follow DTR; 1: the application sends them |
+| `PICO_USB_CDC_RESET_TO_BOOTSEL_ON_1200_BAUD` | 0 | 1: reboot to BOOTSEL when the port is closed at 1200 baud |
+| `PICO_USB_CDC_STDIO_WRITE_TIMEOUT_MS` | 500 | How long `printf` waits for buffer space while the port is open |
+| `PICO_USB_NCM_NTB_IN_SIZE` / `OUT_SIZE` | 2048 | NCM transfer block sizes; the main throughput lever |
+| `PICO_USB_NCM_TX_QUEUE_SIZE` | 2048 | Frames waiting to be packed (power of two); match `NTB_IN_SIZE` |
+| `PICO_USB_NCM_MTU` | 1514 | Largest Ethernet frame carried |
+| `PICO_USB_NCM_HOST_PACKET_FILTER` | 1 | Act on `SET_ETHERNET_PACKET_FILTER`; 0 forwards every frame |
+| `PICO_USB_NCM_LINK_UP_ON_CONFIGURE` | 1 | Report link up to the host as soon as it configures the device |
+| `PICO_USB_NCM_LWIP_FRAMES_PER_POLL` | 8 | Frames `usb_ncm_lwip_poll()` takes per call |
+| `PICO_USB_NCM_LWIP_ADDRESSING` | 2 | 0 static, 2 DHCP client. 1 (DHCP server) is retired and fails the build |
+| `PICO_USB_NCM_LWIP_DROP_IPV6` | 1 | Discard IPv6 before the stack; `claim_frame` still sees it |
+| `PICO_USB_NCM_LWIP_WATCH_LINK` | 0 | Diagnostic: report whether the host has bridged the link |
+| `PICO_USB_NCM_TELNET_PORT` | 23 | Network console's TCP port |
+| `PICO_USB_NCM_TELNET_TX_BUFFER_SIZE` | 4096 | Console output buffer; also the history replayed on connect |
+| `PICO_USB_NCM_TELNET_RX_BUFFER_SIZE` | 256 | Console input buffer |
+| `PICO_USB_REBOOT_DISCONNECT_MS` | 600 | How long `usb_device_reboot()` stays disconnected before rebooting |
+| `PICO_USB_MAX_CLASS_INSTANCES` | 4 | Class instances per device |
+| `PICO_USB_IRQ_PRIORITY` | SDK default | USB interrupt priority |
+| `PICO_USB_RP2040_E15_FIX` | 1 on RP2040 | Bulk IN babble workaround for Pi 4 hubs |
+
+The 2048-byte NCM defaults hold one frame each. For throughput, the
+measured optimum is `NTB_IN 8192 / NTB_OUT 4096 / TX_QUEUE 8192`; see
+[EXAMPLES.md](EXAMPLES.md), *ncm_iperf*.
+
+## 7. Interrupt context
+
+All callbacks (`configured`, `rx_available`, `line_state_changed`,
+`get_report`, ...) run in the USB interrupt: keep them short and never
+block. The data functions (`usb_cdc_write()`, `usb_cdc_read()`,
+`usb_hid_send_report()`, `usb_ncm_read_frame()`, `usb_ncm_write_frame()`)
+are safe from thread code on either core and from the callbacks.
+
+## 8. Choosing the core for USB interrupts
+
+USB interrupts run on the core that calls `usb_device_init()`. To keep
+core 0 free, initialise on core 1.
+
+If core 1 has other work, call `usb_device_init()` at the start of the
+core 1 function and link `pico_multicore`:
+
+```c
+static void core1_entry(void) {
+    usb_device_init(&device_config);    /* USB interrupts now run on core 1 */
+
+    for (;;) {
+        /* other core 1 work, or __wfi() */
+    }
+}
+
+int main(void) {
+    usb_cdc_init(&serial, NULL);        /* register classes first, on core 0 */
+    usb_cdc_stdio_init(&serial);
+    multicore_launch_core1(core1_entry);
+    ...
+}
+```
+
+If core 1 is otherwise unused, link `pico_usb_multicore` and call
+`usb_device_init_on_core1(&device_config)` instead. It launches core 1,
+which initialises the device and sleeps between interrupts.
+
+Either way the public API works from both cores, and
+`usb_device_get_irq_core()` reports which core has the interrupt. Every USB
+interrupt ends with `__sev()`, so a main loop on the other core sleeping in
+`__wfe()` still wakes on data. `cdc_serial` builds either way:
+`cmake -DUSB_IRQ_CORE=1 ...`.
+
+## 9. Rebooting
+
+`usb_device_reboot(to_bootsel)` disconnects, waits
+`PICO_USB_REBOOT_DISCONNECT_MS` (600 ms), then reboots into BOOTSEL or the
+application. A bare `watchdog_reboot()` or `reset_usb_boot()` drops the
+pull-up for only a few milliseconds, which a hub can miss, leaving the host
+holding the old device while the new one fails to enumerate.
+
+It works from either core. The other core keeps running during the wait,
+so stop any flash writes first.
+
+Inside a class driver's `control_request()`, call
+`usb_device_reboot_after_status()` instead: the reboot then waits until the
+host's request has completed. The CDC 1200-baud BOOTSEL reset uses this.
+
+## 10. Starting up without timing assumptions
+
+Wait on states, not on time, and treat each as something that can be lost
+again (bus reset, adapter disabled, port closed):
+
+1. **Device ready.** Set `defer_connect = true` in `usb_device_config_t`,
+   finish slow local setup, then call `usb_device_connect()`. The host
+   sees nothing until then.
+2. **Configured.** The `configured` device callback, or
+   `usb_device_is_configured()`.
+3. **Class ready.** NCM: `usb_ncm_data_enabled()` (lwIP starts DHCP here
+   by itself). CDC: `usb_cdc_connected()` or `line_state_changed`.
+
+Do not make one interface wait for another: the network should not wait
+for the console to be opened. Poll these states or react to the callbacks,
+rather than blocking the main loop.
+
+`cdc_serial` and `ncm_http` use `defer_connect`; `-DUSB_CONNECT_DELAY_MS=N`
+inserts a delay standing in for slow setup.
+
+## 11. Console over the network
+
+`pico_usb_ncm_telnet` gives `printf` and `getchar` a TCP connection in place
+of a USB serial port, so the device can be a plain network adapter with no
+CDC interface. Both modes are tested on hardware with `ncm_http`.
+
+```c
+#include "pico_usb/usb_ncm_telnet.h"
+
+usb_ncm_init(&net, NULL);
+usb_ncm_lwip_init(&net, &lwip_config);
+usb_ncm_telnet_init(NULL);              // listen on PICO_USB_NCM_TELNET_PORT
+usb_ncm_telnet_stdio_init();            // optional: bind stdio
+usb_device_init(&config);
+
+while (true) {
+    usb_ncm_lwip_poll();
+    usb_ncm_telnet_poll();              // output to the client
+    ...
+}
+```
+
+From the host: `telnet rp2350.local`.
+
+* **Telnet (the default).** The device offers ECHO and SUPPRESS-GO-AHEAD
+  on connecting, so the client sends each key as it is pressed and stops
+  echoing: Esc and other control keys reach the device unseen, as on a
+  serial terminal. Other options are refused. The device does not echo
+  input for the application.
+* **Raw TCP** (`raw = true` in `usb_ncm_telnet_config_t`), for `nc`.
+  Incoming telnet commands are discarded and nothing is negotiated. A
+  telnet client then stays in line mode: nothing is sent until Enter, and
+  its local echo shows Esc as `^[`. Press `Ctrl-]` and type
+  `mode character` to fix both for the session. With `nc`, use
+  `stty raw -echo; nc rp2350.local 23; stty sane`.
+* **One client.** A new connection replaces the old one. No
+  authentication: keep the port behind the host's NAT.
+* **Output never blocks.** With no client it is kept as history, oldest
+  overwritten, and replayed on connect (`no_replay` turns that off). A
+  connected client that cannot keep up loses output; the counters say how
+  much.
+* **Input is flow controlled.** When the input buffer is full the device
+  stops acknowledging and the client holds the rest.
+* **Contexts.** `usb_ncm_telnet_init()` and `usb_ncm_telnet_poll()` call
+  lwIP: main loop only. Write and read work from either core and from
+  interrupts. A blocking `getchar()` on the main loop's core keeps lwIP
+  running while it waits.
+* **No console before a lease.** Debug the network itself over UART.
+
+`ncm_http` builds with it: `-DHTTP_CONSOLE=telnet`, or `=tcp` for raw.
