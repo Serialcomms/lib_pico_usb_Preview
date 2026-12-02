@@ -1,0 +1,125 @@
+# Builds the ncm_http telnet firmware for the Raspberry Pi Pico and Pico 2
+# and runs the host tests, on every push and pull request.
+#
+# Pushing a tag that starts with "v" also publishes a GitHub release with the
+# .uf2 files and their checksums attached:
+#
+#   git tag v0.1.0-preview
+#   git push origin v0.1.0-preview
+#
+# A tag containing a hyphen (v0.1.0-preview, v1.0.0-rc1) is marked as a
+# pre-release.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PICO_SDK_VERSION: "2.3.1"
+
+jobs:
+  firmware:
+    name: ncm_http telnet (${{ matrix.board }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        board: [pico, pico2]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-newlib build-essential
+
+      - name: Fetch Pico SDK ${{ env.PICO_SDK_VERSION }} with lwIP
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_VERSION" \
+            https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/lwip
+          echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cmake -S examples/ncm_http -B build -G Ninja \
+            -DPICO_BOARD=${{ matrix.board }} -DHTTP_CONSOLE=telnet
+          cmake --build build
+          cp build/ncm_http.uf2 "ncm_http_telnet_${{ matrix.board }}.uf2"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ncm_http_telnet_${{ matrix.board }}
+          path: ncm_http_telnet_${{ matrix.board }}.uf2
+          if-no-files-found: error
+
+  host-tests:
+    name: host tests
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Pico SDK ${{ env.PICO_SDK_VERSION }} with lwIP
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_VERSION" \
+            https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/lwip
+
+      - name: Run host tests
+        run: test/host/run.sh "$RUNNER_TEMP/pico-sdk"
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [firmware, host-tests]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Checksums and notes
+        run: |
+          cd assets
+          sha256sum *.uf2 > SHA256SUMS
+          cat SHA256SUMS
+          cat > ../notes.md <<NOTES
+          Prebuilt \`examples/ncm_http\` with the telnet console.
+
+          | File | Board |
+          |---|---|
+          | \`ncm_http_telnet_pico.uf2\` | Raspberry Pi Pico (RP2040) |
+          | \`ncm_http_telnet_pico2.uf2\` | Raspberry Pi Pico 2 (RP2350) |
+
+          **Flash:** hold BOOTSEL while plugging in, then copy the \`.uf2\` to the drive that appears.
+
+          **Host:** share the host's network with the new USB adapter first ([HOST_SETUP.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/HOST_SETUP.md)).
+
+          **Connect:** \`telnet rp2040.local\` (Pico) or \`telnet rp2350.local\` (Pico 2); the page is at \`http://rp2040.local/\` or \`http://rp2350.local/\`. Without mDNS, find the address with \`ip neigh\` or \`arp -a\`. Esc then a key opens the console menu.
+
+          No authentication on either service: keep the device behind the host's NAT.
+
+          Built from ${GITHUB_SHA::7} with Pico SDK ${PICO_SDK_VERSION}.
+          NOTES
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" assets/* \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md $prerelease

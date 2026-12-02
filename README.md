@@ -63,6 +63,11 @@ warning-free for both chips.
 <details>
 <summary><b>Quick start</b></summary>
 
+To try it without building anything, each
+[release](../../releases) carries `examples/ncm_http` with the telnet
+console, prebuilt for the Raspberry Pi Pico and Pico 2. Releases are built
+from source by `.github/workflows/build.yml` when a `v*` tag is pushed.
+
 ```cmake
 set(SKIP_TINYUSB 1)                 # before include(pico_sdk_import.cmake)
 ...
