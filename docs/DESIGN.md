@@ -145,15 +145,25 @@ state directly:
 
 The ring buffers are single-producer / single-consumer with free-running
 indices and a DMB between data and index updates, so the application side
-and the interrupt side can be on different cores.
+and the interrupt side can be on different cores. Where a ring has more
+than one producer (CDC transmit: `printf` and an echo from the interrupt),
+or the interrupt clears a ring the application reads (a new configuration
+or data session), the class driver holds `usb_lock_enter()` around the copy:
+interrupts masked and a hardware spin lock against the other core. It is
+never held across a callback.
 
 The interrupt runs on whichever core called `usb_device_init()`
 (`usb_device_get_irq_core()`). Two more things make either core work:
 
 * `usb_device_disconnect()` from the other core cannot mask the interrupt,
   so it sets a request flag, forces the interrupt and waits; the handler
-  disconnects. On the interrupt's own core it disconnects directly with
-  interrupts masked.
+  disconnects. If the handler has not run within 100 ms, the caller drops
+  the pull-up itself. On the interrupt's own core it disconnects directly
+  with interrupts masked. Before `usb_device_init()` it does nothing.
+* `usb_device_remote_wakeup()` is handed to the interrupt the same way. The
+  handler signals resume and ends the suspend itself, without waiting for
+  a resume interrupt the controller may not raise for a resume the device
+  started. It refuses within 5 ms of the suspend (USB 2.0 §7.1.7.7).
 * The handler finishes with `__sev()`, because an interrupt on one core
   does not wake the other core from `__wfe()`.
 
@@ -222,13 +232,12 @@ with a tagged two byte length in front of it and requests service; the
 interrupt
 packs as many queued frames as will fit into one block and streams it out 64
 bytes at a time. This is the CDC transmit path with a framing step added,
-and it is a ring buffer for the same reason: it makes the call safe from
-either core with no locking, and it means the interrupt can aggregate
-whatever has arrived while the endpoint was busy. The tag on the length is
-what makes the framing self-checking: the interrupt clears the queue for a
-new data session, which it can do between the application's two writes, and
-a length word without the tag tells it the queue has lost its framing so it
-drops the queue rather than reading a frame body as a length. A block whose
+and it is a ring buffer for the same reason: the interrupt can aggregate
+whatever has arrived while the endpoint was busy. The interrupt clears the
+queue for a new data session; the write and the clear hold the same lock, so
+the clear cannot land between a frame's length and its body. The tag on the
+length is a second check: a length word without it makes the interrupt drop
+the queue rather than read a frame body as a length. A block whose
 length is an exact multiple of 64 is followed by a zero-length packet,
 without which the host waits for more of a transfer that has already
 finished.
@@ -874,7 +883,8 @@ Use `usb_endpoint_request_service()` and `usb_endpoint_out_resume()` for
 anything that has to reach the interrupt from thread code, since those are
 the only two calls safe from either core. Prefer a ring buffer for the
 hand-over itself: each side then advances only its own index and the
-barriers are inside it, and a count plus an index that both sides write is
+barriers are inside it (a ring with two writers, or one the interrupt
+clears, also needs a lock, as `usb_lock_enter()` in `core/usb_platform.h`), and a count plus an index that both sides write is
 how a driver ends up applying a stale index to fresh data. If a hand-over
 really cannot be a ring buffer, `usb_endpoint_memory_barrier()` is there to
 order the data against the flag that publishes it, on both sides. And a

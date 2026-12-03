@@ -111,6 +111,25 @@ void usb_critical_exit(uint32_t state) {
     (void) state;
 }
 
+/* One thread in the harness: the lock only has to nest correctly */
+static uint32_t sim_lock_depth;
+
+void usb_lock_init(void) {
+}
+
+uint32_t usb_lock_enter(void) {
+    if (sim_lock_depth != 0) {
+        panic("usb_lock_enter: lock is not recursive");
+    }
+    sim_lock_depth++;
+    return 0;
+}
+
+void usb_lock_exit(uint32_t state) {
+    (void) state;
+    sim_lock_depth--;
+}
+
 void panic(const char *fmt, ...) {
     va_list args;
 

@@ -119,6 +119,7 @@ struct usb_ncm {
     volatile bool data_enabled;         /* alternate setting 1 selected */
     uint8_t alternate_setting;
     volatile bool link_up;
+    int8_t link_requested;              /* last usb_ncm_set_link_up(): -1 never called, 0, 1 */
 
     /* Everything is forwarded until the host sets a filter */
     uint16_t packet_filter;
@@ -180,7 +181,10 @@ const uint8_t *usb_ncm_get_mac_address(const usb_ncm_t *ncm);
 bool usb_ncm_link_up(const usb_ncm_t *ncm);
 
 /* The host sees a cable plugged in or pulled out. Unneeded with
- * PICO_USB_NCM_LINK_UP_ON_CONFIGURE, the default. */
+ * PICO_USB_NCM_LINK_UP_ON_CONFIGURE, the default. Once called, the state
+ * set here is also the one each later configuration starts with, in place
+ * of PICO_USB_NCM_LINK_UP_ON_CONFIGURE; it may be called before the host
+ * has configured the device. */
 void usb_ncm_set_link_up(usb_ncm_t *ncm, bool up);
 
 /* Data interface enabled, whatever the link state */

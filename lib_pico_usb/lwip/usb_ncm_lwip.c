@@ -360,22 +360,24 @@ static void dispatch_frame(const uint8_t *frame, uint16_t len) {
     deliver_to_stack(frame, len);
 }
 
+/* usb_ncm_read_frame() is called even when no frame is waiting, because a
+ * read that finds nothing is also what releases a packet the endpoint is
+ * holding. With the USB interrupt on the other core, the interrupt can mark
+ * a packet held just after the last frame was read; if nothing read again,
+ * reception would stop for good. */
 static void receive_frames(void) {
     for (uint8_t taken = 0; taken < PICO_USB_NCM_LWIP_FRAMES_PER_POLL; taken++) {
-        uint16_t len;
+        bool was_available = usb_ncm_frame_available(state.ncm);
+        uint16_t len = usb_ncm_read_frame(state.ncm, state.rx_frame, sizeof(state.rx_frame));
 
-        if (!usb_ncm_frame_available(state.ncm)) {
-            return;
-        }
-
-        len = usb_ncm_read_frame(state.ncm, state.rx_frame, sizeof(state.rx_frame));
-
-        /* Zero means the driver discarded the frame rather than truncate it
-         * into the buffer, which cannot happen with a buffer of
-         * PICO_USB_NCM_MTU bytes - but the loop must still make progress if
-         * it ever did. */
+        /* Zero means either that nothing was waiting, or that the driver
+         * discarded the frame rather than truncate it into the buffer -
+         * which cannot happen with a buffer of PICO_USB_NCM_MTU bytes, but
+         * the loop must still make progress if it ever did. */
         if (len > 0) {
             dispatch_frame(state.rx_frame, len);
+        } else if (!was_available) {
+            return;
         }
     }
 }
@@ -390,6 +392,7 @@ static void on_data_interface_enabled(usb_ncm_t *ncm, bool enabled) {
     (void) ncm;
 
     state.link_state = enabled;
+    usb_endpoint_memory_barrier();      /* the state before the flag, for the other core */
     state.link_pending = true;
 }
 
@@ -399,9 +402,15 @@ static void on_data_interface_enabled(usb_ncm_t *ncm, bool enabled) {
  * and a stack that did not know would go on queueing into a void and
  * retransmitting into it. */
 static void apply_link_change(void) {
-    bool up = state.link_state;
+    bool up;
 
+    /* Clear the flag before reading the state, never after: a change the
+     * interrupt records in between then sets the flag again and is applied
+     * on the next poll, rather than being wiped out by this clear and lost
+     * until the host toggles the interface once more */
     state.link_pending = false;
+    usb_endpoint_memory_barrier();
+    up = state.link_state;
 
     if (up == state.link_applied) {
         return;
@@ -484,7 +493,11 @@ static err_t netif_driver_init(struct netif *netif) {
     memcpy(netif->hwaddr, usb_ncm_get_mac_address(state.ncm), ETH_HWADDR_LEN);
 
 #if PICO_USB_NCM_LWIP_OWN_MAC
-    netif->hwaddr[0] ^= 0x04;
+    /* Setting bit 1 first keeps that promise when an application gave the
+     * function a universally administered address (config.mac_address), so
+     * the derived one cannot fall in a vendor's range and collide with real
+     * hardware. An address that was already local is unchanged by it. */
+    netif->hwaddr[0] = (uint8_t) ((netif->hwaddr[0] | 0x02) ^ 0x04);
 #endif
 
     /* ETHARP and ETHERNET are what make this an Ethernet interface rather
@@ -743,6 +756,10 @@ void usb_ncm_lwip_poll(void) {
     poll_running = true;
     poll_once();
     poll_running = false;
+}
+
+bool usb_ncm_lwip_in_poll(void) {
+    return poll_running;
 }
 
 /* ------------------------------------------------------------------------- */

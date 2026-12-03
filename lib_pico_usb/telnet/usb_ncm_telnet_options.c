@@ -20,6 +20,8 @@ uint32_t telnet_options_offer(telnet_options_t *options, uint8_t offer[TELNET_OF
     options->echo = true;
     options->sga = true;
     options->client_sga = false;
+    options->echo_offered = true;
+    options->sga_offered = true;
 
     reply_with(TELNET_WILL, TELNET_OPTION_ECHO, offer);
     reply_with(TELNET_WILL, TELNET_OPTION_SGA, offer + TELNET_REPLY_LENGTH);
@@ -42,9 +44,18 @@ static bool *own_option(telnet_options_t *options, uint8_t option) {
 static uint32_t answer_do(telnet_options_t *options, bool enable, uint8_t option,
                           uint8_t reply[TELNET_REPLY_LENGTH]) {
     bool *state = own_option(options, option);
+    bool *offered = (option == TELNET_OPTION_ECHO) ? &options->echo_offered : &options->sga_offered;
 
     if (state == NULL) {
         return enable ? reply_with(TELNET_WONT, option, reply) : 0;
+    }
+
+    /* The answer to the device's own offer: accepted or refused, it is
+     * settled, and owes no reply (RFC 1143, WANTYES) */
+    if (*offered) {
+        *offered = false;
+        *state = enable;
+        return 0;
     }
 
     if (*state == enable) {

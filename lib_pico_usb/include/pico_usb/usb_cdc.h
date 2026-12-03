@@ -47,7 +47,9 @@ typedef struct {
 
     /* Ring buffer storage. Leave NULL to use the buffers inside usb_cdc_t,
      * sized by PICO_USB_CDC_TX/RX_BUFFER_SIZE. Sizes should be powers of
-     * two; others are rounded down. */
+     * two; others are rounded down. A receive buffer smaller than one
+     * 64-byte packet could never take one, so it is replaced by the
+     * built-in buffer. */
     uint8_t *tx_storage;
     uint32_t tx_size;
     uint8_t *rx_storage;
@@ -69,6 +71,7 @@ typedef struct {
 struct usb_cdc {
     usb_cdc_config_t config;
     usb_cdc_callbacks_t callbacks;
+    void (*stdio_rx_available)(usb_cdc_t *cdc);    /* usb_cdc_stdio_init(): called as well as callbacks */
 
     usb_ring_buffer_t tx;
     usb_ring_buffer_t rx;
@@ -91,9 +94,9 @@ struct usb_cdc {
     uint8_t line_state;             /* USB_CDC_CONTROL_LINE_DTR / RTS */
     uint8_t serial_state;           /* USB_CDC_SERIAL_STATE_* last requested */
     uint8_t serial_state_sent;      /* last value the host was told */
-    bool serial_state_pending;
     bool tx_zero_length_needed;     /* last packet sent was full size */
     volatile bool configured;
+    volatile bool suspended;        /* bus suspended: the host reads nothing */
 };
 
 /* Initialise a port and register it with the device core. config may be
@@ -102,8 +105,9 @@ void usb_cdc_init(usb_cdc_t *cdc, const usb_cdc_config_t *config);
 
 void usb_cdc_set_callbacks(usb_cdc_t *cdc, const usb_cdc_callbacks_t *callbacks);
 
-/* True when the device is configured and the host has asserted DTR, which
- * is what a terminal program does when it opens the port */
+/* True when the device is configured, the bus is not suspended, and the
+ * host has asserted DTR, which is what a terminal program does when it
+ * opens the port */
 bool usb_cdc_connected(const usb_cdc_t *cdc);
 bool usb_cdc_get_dtr(const usb_cdc_t *cdc);
 bool usb_cdc_get_rts(const usb_cdc_t *cdc);

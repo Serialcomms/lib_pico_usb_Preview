@@ -176,8 +176,10 @@ void usb_control_send(const void *data, uint16_t len) {
         len = requested;
     }
 
+    /* memmove: a class may build its reply at an offset inside the buffer
+     * from usb_control_get_buffer(), so the two can overlap */
     if (len <= sizeof(control.buffer) && data != control.buffer) {
-        memcpy(control.buffer, data, len);
+        memmove(control.buffer, data, len);
         data = control.buffer;
     }
 

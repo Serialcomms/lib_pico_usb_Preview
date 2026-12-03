@@ -106,6 +106,10 @@ void usb_ncm_lwip_init(usb_ncm_t *ncm, const usb_ncm_lwip_config_t *config);
  * itself. */
 void usb_ncm_lwip_poll(void);
 
+/* True while usb_ncm_lwip_poll() is running: code reached from an lwIP
+ * callback can tell it is inside lwIP */
+bool usb_ncm_lwip_in_poll(void);
+
 /* For lwIP's own API. NULL before init and with no_netif. */
 struct netif *usb_ncm_lwip_netif(void);
 

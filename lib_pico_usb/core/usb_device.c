@@ -136,12 +136,25 @@ void usb_device_handle_bus_reset(void) {
     usb_device.stats.bus_resets++;
 
     usb_reboot_bus_reset();
+
+    /* A host may end a suspend with a reset rather than resume signalling
+     * (after it sleeps, or on a port reset). Tell the classes and the
+     * application the suspend is over, or they stay in it for good: the
+     * resume interrupt that would otherwise do so finds nothing to end. */
+    if (usb_device.suspended) {
+        usb_device.suspended = false;
+        notify_classes_suspended(false);
+
+        if (usb_device.callbacks.suspended != NULL) {
+            usb_device.callbacks.suspended(false);
+        }
+    }
+
     drop_configuration();
 
     usb_device.address = 0;
     usb_device.pending_address = 0;
     usb_device.remote_wakeup_enabled = false;
-    usb_device.suspended = false;
     usb_hw_set_address(0);
     usb_control_reset();
 
@@ -160,11 +173,22 @@ static void handle_suspend(void) {
     }
 
     usb_device.suspended = true;
+    usb_device.suspended_at_us = usb_time_us();
     usb_device.stats.suspends++;
     notify_classes_suspended(true);
 
     if (usb_device.callbacks.suspended != NULL) {
         usb_device.callbacks.suspended(true);
+    }
+}
+
+static void end_suspend(void) {
+    usb_device.suspended = false;
+    usb_device.stats.resumes++;
+    notify_classes_suspended(false);
+
+    if (usb_device.callbacks.suspended != NULL) {
+        usb_device.callbacks.suspended(false);
     }
 }
 
@@ -175,13 +199,29 @@ static void handle_resume(void) {
         return;
     }
 
-    usb_device.suspended = false;
-    usb_device.stats.resumes++;
-    notify_classes_suspended(false);
+    end_suspend();
+}
 
-    if (usb_device.callbacks.suspended != NULL) {
-        usb_device.callbacks.suspended(false);
+/* A remote wakeup asked for by usb_device_remote_wakeup(). The suspend is
+ * ended here, by the device that ended it, rather than left to a
+ * resume-from-host interrupt: whether the controller raises one for
+ * resume signalling it started itself is not documented, and without it
+ * the classes would stay suspended for good. If one does arrive,
+ * handle_resume() finds nothing left to do. */
+static void handle_wakeup_request(void) {
+    if (!usb_device.wakeup_requested) {
+        return;
     }
+
+    usb_device.wakeup_requested = false;
+
+    if (!usb_device.suspended || !usb_device.remote_wakeup_enabled) {
+        return;
+    }
+
+    usb_hw_signal_resume();
+    usb_device.stats.remote_wakeups++;
+    end_suspend();
 }
 
 /* ------------------------------------------------------------------------- */
@@ -290,6 +330,17 @@ static void handle_sof(void) {
 void usb_device_irq_handler(void) {
     uint32_t ints = usb_hw->ints;
 
+    /* A bus reset first. With interrupts held off for a while (a flash
+     * erase, say) the reset and the host's first SETUP after it can both be
+     * pending here; answering the SETUP first would have the reset then wipe
+     * the reply, and the host time out during enumeration. Buffer
+     * completions from before the reset belong to transfers it ended, so the
+     * reset discards them. */
+    if (ints & USB_INTS_BUS_RESET_BITS) {
+        usb_device_handle_bus_reset();
+        usb_hw_clear->buf_status = usb_hw->buf_status;
+    }
+
     /* Thread code forces BUFF_STATUS to get our attention; the real buffer
      * status bits are read inside handle_buffer_status() */
     if (ints & USB_INTS_BUFF_STATUS_BITS) {
@@ -299,10 +350,6 @@ void usb_device_irq_handler(void) {
 
     if (ints & USB_INTS_SETUP_REQ_BITS) {
         usb_control_handle_setup();
-    }
-
-    if (ints & USB_INTS_BUS_RESET_BITS) {
-        usb_device_handle_bus_reset();
     }
 
     if (ints & USB_INTS_DEV_SUSPEND_BITS) {
@@ -324,6 +371,7 @@ void usb_device_irq_handler(void) {
 #endif
 
     handle_disconnect_request();
+    handle_wakeup_request();
     usb_endpoint_run_requests();
 
     /* Code on the other core may be sleeping in __wfe() waiting for what
@@ -351,6 +399,7 @@ void usb_device_init(const usb_device_config_t *config) {
     usb_hw_init();
     usb_endpoint_reset_all();
     usb_control_reset();
+    usb_device.initialised = true;
 
     if (!config->defer_connect) {
         usb_hw_connect();
@@ -369,10 +418,21 @@ void usb_device_connect(void) {
     usb_hw_connect();
 }
 
+/* How long the other core's interrupt is given to carry out a disconnect */
+#define USB_DEVICE_DISCONNECT_TIMEOUT_US    100000u
+
 /* Disconnect from the bus. Works from either core: on the core that
  * services the USB interrupt, masking interrupts keeps the handler out;
  * from the other core, the interrupt does the work and this waits for it. */
 void usb_device_disconnect(void) {
+    uint32_t start;
+
+    /* Before usb_device_init() there is no interrupt to ask, and the
+     * controller may still be held in reset: nothing is on the bus */
+    if (!usb_device.initialised) {
+        return;
+    }
+
     if (usb_core_num() == usb_device.irq_core) {
         uint32_t state = usb_critical_enter();
         disconnect_now();
@@ -384,8 +444,18 @@ void usb_device_disconnect(void) {
     usb_memory_barrier();
     usb_hw_force_interrupt();
 
+    /* The other core's interrupt handler finishes in microseconds. If it
+     * never runs - that core has interrupts masked, or is itself waiting on
+     * this one - do not hang: take the device off the bus from here, which
+     * is the part the host sees, and leave the rest to the bus reset that
+     * follows the next connect. */
+    start = usb_time_us();
     while (usb_device.disconnect_requested) {
-        /* the other core's interrupt handler finishes in microseconds */
+        if (usb_time_us() - start > USB_DEVICE_DISCONNECT_TIMEOUT_US) {
+            usb_device.disconnect_requested = false;
+            usb_hw_disconnect();
+            return;
+        }
     }
 }
 
@@ -409,12 +479,24 @@ bool usb_device_remote_wakeup_enabled(void) {
     return usb_device.remote_wakeup_enabled;
 }
 
+/* USB 2.0 section 7.1.7.7: a device may not signal resume until the bus has
+ * been idle for at least 5 ms */
+#define USB_DEVICE_MIN_SUSPEND_BEFORE_WAKEUP_US    5000u
+
 bool usb_device_remote_wakeup(void) {
     if (!usb_device.suspended || !usb_device.remote_wakeup_enabled) {
         return false;
     }
 
-    usb_hw_signal_resume();
+    if (usb_time_us() - usb_device.suspended_at_us < USB_DEVICE_MIN_SUSPEND_BEFORE_WAKEUP_US) {
+        return false;
+    }
+
+    /* The interrupt signals it and ends the suspend, so that the class
+     * callbacks run where they always do, whichever core asked */
+    usb_device.wakeup_requested = true;
+    usb_memory_barrier();
+    usb_hw_force_interrupt();
 
     return true;
 }

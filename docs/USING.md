@@ -71,6 +71,9 @@ int main(void) {
 }
 ```
 
+`usb_cdc_connected()` is true while the port is open (DTR set) and the bus
+is not suspended. stdio output waits for room only while it is true.
+
 ## 3. HID
 
 ```c
@@ -194,7 +197,7 @@ target_compile_definitions(my_app PRIVATE
 | `PICO_USB_NCM_TX_QUEUE_SIZE` | 2048 | Frames waiting to be packed (power of two); match `NTB_IN_SIZE` |
 | `PICO_USB_NCM_MTU` | 1514 | Largest Ethernet frame carried |
 | `PICO_USB_NCM_HOST_PACKET_FILTER` | 1 | Act on `SET_ETHERNET_PACKET_FILTER`; 0 forwards every frame |
-| `PICO_USB_NCM_LINK_UP_ON_CONFIGURE` | 1 | Report link up to the host as soon as it configures the device |
+| `PICO_USB_NCM_LINK_UP_ON_CONFIGURE` | 1 | Report link up to the host as soon as it configures the device. Once `usb_ncm_set_link_up()` has been called, its last value is used instead, on every later configuration |
 | `PICO_USB_NCM_LWIP_FRAMES_PER_POLL` | 8 | Frames `usb_ncm_lwip_poll()` takes per call |
 | `PICO_USB_NCM_LWIP_ADDRESSING` | 2 | 0 static, 2 DHCP client. 1 (DHCP server) is retired and fails the build |
 | `PICO_USB_NCM_LWIP_DROP_IPV6` | 1 | Discard IPv6 before the stack; `claim_frame` still sees it |
@@ -217,7 +220,10 @@ All callbacks (`configured`, `rx_available`, `line_state_changed`,
 `get_report`, ...) run in the USB interrupt: keep them short and never
 block. The data functions (`usb_cdc_write()`, `usb_cdc_read()`,
 `usb_hid_send_report()`, `usb_ncm_read_frame()`, `usb_ncm_write_frame()`)
-are safe from thread code on either core and from the callbacks.
+are safe from thread code on either core and from the callbacks. Where a
+ring has more than one writer, or the interrupt clears it, the driver holds
+a short cross-core lock (a hardware spin lock, interrupts masked) around
+the copy; no callback is ever called with it held.
 
 ## 8. Choosing the core for USB interrupts
 
@@ -319,13 +325,17 @@ From the host: `telnet rp2350.local`.
   serial terminal. Other options are refused. The device does not echo
   input for the application.
 * **Raw TCP** (`raw = true` in `usb_ncm_telnet_config_t`), for `nc`.
-  Incoming telnet commands are discarded and nothing is negotiated. A
+  Bytes pass unchanged in both directions and nothing is negotiated. A
   telnet client then stays in line mode: nothing is sent until Enter, and
   its local echo shows Esc as `^[`. Press `Ctrl-]` and type
   `mode character` to fix both for the session. With `nc`, use
   `stty raw -echo; nc rp2350.local 23; stty sane`.
 * **One client.** A new connection replaces the old one. No
   authentication: keep the port behind the host's NAT.
+* **Disconnects.** A client that closes its side (`echo cmd | nc ...`)
+  gets the rest of its output first; the device closes after 30 s at most.
+  TCP keepalive drops a client that has gone away (about 18 s). The client
+  is also dropped when the USB link goes down.
 * **Output never blocks.** With no client it is kept as history, oldest
   overwritten, and replayed on connect (`no_replay` turns that off). A
   connected client that cannot keep up loses output; the counters say how
@@ -335,7 +345,11 @@ From the host: `telnet rp2350.local`.
 * **Contexts.** `usb_ncm_telnet_init()` and `usb_ncm_telnet_poll()` call
   lwIP: main loop only. Write and read work from either core and from
   interrupts. A blocking `getchar()` on the main loop's core keeps lwIP
-  running while it waits.
+  running while it waits. On the main loop, `stdio_flush()` (called by
+  the SDK after each `printf()`) sends queued output at once; elsewhere,
+  and inside lwIP callbacks, output goes on the next poll.
+* **Telnet line ends.** In telnet mode output CR goes as CR LF or CR NUL
+  (RFC 854), and 0xFF is doubled.
 * **No console before a lease.** Debug the network itself over UART.
 
 `ncm_http` builds with it: `-DHTTP_CONSOLE=telnet`, or `=tcp` for raw.

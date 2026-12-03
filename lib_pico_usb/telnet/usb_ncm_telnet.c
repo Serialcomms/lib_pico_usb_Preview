@@ -28,7 +28,10 @@
 #include "usb_ncm_telnet_options.h"
 #include "usb_ncm_telnet_ring.h"
 
+#include "pico_usb/usb_ncm_lwip.h"
+
 #include "lwip/pbuf.h"
+#include "lwip/sys.h"
 #include "lwip/tcp.h"
 #include "pico/platform.h"
 #include "pico/sync.h"
@@ -47,8 +50,23 @@
 /* Negotiation waiting to be sent: the opening offer, or a few replies */
 #define TELNET_REPLIES_SIZE     24
 
+/* A dead client is noticed after idle + interval * count: about 18 s */
+#define TELNET_KEEPALIVE_IDLE_MS        10000
+#define TELNET_KEEPALIVE_INTERVAL_MS    2000
+#define TELNET_KEEPALIVE_COUNT          4
+
+/* After the client half-closes: close once there has been nothing to send
+ * or read for this long, which gives the application time to answer the
+ * last input; and in any case after the longer limit */
+#define TELNET_HALF_CLOSE_LINGER_MS     500
+#define TELNET_HALF_CLOSE_LIMIT_MS      30000
+
 static struct {
     bool initialised;
+    bool lock_ready;                /* critical_section_init() done: once only */
+    bool half_closed;               /* the client sent FIN: finish output, then close */
+    uint32_t half_closed_ms;        /* sys_now() when the FIN arrived */
+    uint32_t half_close_quiet_ms;   /* sys_now() when there was last something to do */
     bool no_replay;
     bool raw;
     uint8_t lwip_core;
@@ -119,30 +137,60 @@ static void send_replies(void) {
     tcp_output(telnet.client);
 }
 
+/* Input is copied out of the pbuf chain in chunks of this size, outside
+ * the lock, and filtered into the ring under it */
+#define TELNET_INPUT_CHUNK      64
+
 /* Filter pending bytes into the input ring while it has room. Returns how
- * many raw bytes were taken. Under the lock: readers are on any core. */
+ * many raw bytes were taken. The ring is written under the lock, as readers
+ * are on any core; the copy out of the pbuf chain - a walk from its start
+ * for each access - is done before taking it, a chunk at a time, so
+ * interrupts are not held off for long. */
 static uint16_t filter_into_ring(void) {
     uint16_t start = telnet.pending_offset;
     uint16_t offset = start;
 
-    critical_section_enter_blocking(&telnet.lock);
+    while (offset < telnet.pending->tot_len) {
+        uint8_t chunk[TELNET_INPUT_CHUNK];
+        uint16_t wanted = (uint16_t) (telnet.pending->tot_len - offset);
+        uint16_t got;
+        uint16_t used = 0;
 
-    while (offset < telnet.pending->tot_len && telnet_ring_space(&telnet.rx) > 0
-           && reply_room()) {
-        int byte = telnet_filter_byte(&telnet.filter, pbuf_get_at(telnet.pending, offset));
-
-        if (byte >= 0) {
-            uint8_t kept = (uint8_t) byte;
-
-            telnet_ring_write(&telnet.rx, &kept, 1);
-            telnet.stats.bytes_received++;
-        } else if (byte == TELNET_FILTER_OPTION) {
-            answer_option();
+        if (wanted > sizeof(chunk)) {
+            wanted = sizeof(chunk);
         }
-        offset++;
-    }
 
-    critical_section_exit(&telnet.lock);
+        got = pbuf_copy_partial(telnet.pending, chunk, wanted, offset);
+        if (got == 0) {
+            break;
+        }
+
+        critical_section_enter_blocking(&telnet.lock);
+
+        while (used < got && telnet_ring_space(&telnet.rx) > 0 && reply_room()) {
+            /* Raw TCP carries arbitrary bytes: 0xFF, CR NUL and the rest
+             * reach the application as sent, matching the output side,
+             * which raw mode also leaves alone */
+            int byte = telnet.raw ? chunk[used] : telnet_filter_byte(&telnet.filter, chunk[used]);
+
+            if (byte >= 0) {
+                uint8_t kept = (uint8_t) byte;
+
+                telnet_ring_write(&telnet.rx, &kept, 1);
+                telnet.stats.bytes_received++;
+            } else if (byte == TELNET_FILTER_OPTION) {
+                answer_option();
+            }
+            used++;
+        }
+
+        critical_section_exit(&telnet.lock);
+
+        offset = (uint16_t) (offset + used);
+        if (used < got) {
+            break;                  /* ring full, or replies waiting */
+        }
+    }
 
     telnet.pending_offset = offset;
     return (uint16_t) (offset - start);
@@ -177,6 +225,7 @@ static void take_pending_input(void) {
 static void forget_client(void) {
     telnet.client = NULL;
     telnet.connected = false;
+    telnet.half_closed = false;
     free_pending();
 }
 
@@ -223,13 +272,25 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) 
     (void) arg;
     (void) pcb;
 
+    /* The client has finished sending (FIN), which is not the same as
+     * having gone: `nc -N` and scripted clients send a command and then
+     * half-close, and still want the reply. Input already received is
+     * still delivered and output still sent; finish_half_close() closes
+     * once both have drained. */
     if (p == NULL) {
-        return close_client() ? ERR_ABRT : ERR_OK;     /* the client closed */
+        if (!telnet.half_closed) {
+            telnet.half_closed = true;
+            telnet.half_closed_ms = sys_now();
+            telnet.half_close_quiet_ms = telnet.half_closed_ms;
+        }
+        return ERR_OK;
     }
 
+    /* Anything but ERR_OK or ERR_ABRT makes lwIP keep p to offer again,
+     * so having freed it, ERR_OK must be returned */
     if (err != ERR_OK) {
         pbuf_free(p);
-        return err;
+        return ERR_OK;
     }
 
     if (telnet.pending == NULL) {
@@ -290,6 +351,17 @@ static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err) {
     telnet.stats.connections++;
 
     tcp_nagle_disable(pcb);         /* a keystroke's echo should not wait */
+
+    /* A host that vanishes - unplugged, slept - would otherwise leave this
+     * client "connected" for good, with output counted as dropped rather
+     * than kept as history for the next one */
+    ip_set_option(pcb, SOF_KEEPALIVE);
+    pcb->keep_idle = TELNET_KEEPALIVE_IDLE_MS;
+#if LWIP_TCP_KEEPALIVE
+    pcb->keep_intvl = TELNET_KEEPALIVE_INTERVAL_MS;
+    pcb->keep_cnt = TELNET_KEEPALIVE_COUNT;
+#endif
+
     tcp_arg(pcb, NULL);
     tcp_recv(pcb, on_recv);
     tcp_err(pcb, on_error);
@@ -324,14 +396,15 @@ static uint32_t min_u32(uint32_t a, uint32_t b) {
 }
 
 /* How much of the staged output to send as it is: all of it on raw TCP,
- * otherwise up to the first 0xFF, which telnet sends doubled */
+ * otherwise up to the first 0xFF, which telnet sends doubled, or the first
+ * CR, which it sends as CR LF or CR NUL (RFC 854) */
 static uint32_t plain_length(uint32_t count) {
     if (telnet.raw) {
         return count;
     }
 
     for (uint32_t i = 0; i < count; i++) {
-        if (staging[i] == TELNET_IAC) {
+        if (staging[i] == TELNET_IAC || staging[i] == '\r') {
             return i;
         }
     }
@@ -339,10 +412,22 @@ static uint32_t plain_length(uint32_t count) {
     return count;
 }
 
+/* Two bytes that stand for the first `consumed` staged ones. Returns
+ * consumed, or 0 if TCP took nothing. */
+static uint32_t write_pair(const uint8_t pair[2], uint32_t consumed) {
+    if (tcp_sndbuf(telnet.client) < 2) {
+        return 0;
+    }
+
+    return tcp_write(telnet.client, pair, 2, TCP_WRITE_FLAG_COPY) == ERR_OK ? consumed : 0;
+}
+
 /* Sends what it can of the staged output and returns how many of those
  * bytes were taken, 0 if TCP took none */
 static uint32_t write_staged(uint32_t count) {
     static const uint8_t escaped_iac[2] = { TELNET_IAC, TELNET_IAC };
+    static const uint8_t cr_lf[2] = { '\r', '\n' };
+    static const uint8_t cr_nul[2] = { '\r', '\0' };
     uint32_t plain = plain_length(count);
     err_t err;
 
@@ -351,12 +436,19 @@ static uint32_t write_staged(uint32_t count) {
         return err == ERR_OK ? plain : 0;
     }
 
-    if (tcp_sndbuf(telnet.client) < sizeof(escaped_iac)) {
-        return 0;
+    if (staging[0] == TELNET_IAC) {
+        return write_pair(escaped_iac, 1);
     }
 
-    err = tcp_write(telnet.client, escaped_iac, sizeof(escaped_iac), TCP_WRITE_FLAG_COPY);
-    return err == ERR_OK ? 1 : 0;
+    /* A CR: as CR LF when a LF follows, otherwise as CR NUL, which a
+     * telnet client reads as a bare carriage return. A CR that ends what
+     * was staged goes as CR NUL too; should a LF turn out to follow, the
+     * client shows CR NUL LF just as it would CR LF. */
+    if (count >= 2 && staging[1] == '\n') {
+        return write_pair(cr_lf, 2);
+    }
+
+    return write_pair(cr_nul, 1);
 }
 
 static void send_output(void) {
@@ -428,23 +520,87 @@ bool usb_ncm_telnet_init(const usb_ncm_telnet_config_t *config) {
         }
     }
 
-    critical_section_init(&telnet.lock);
+    /* Once only: each critical_section_init() claims a hardware spin lock,
+     * and a failed init below may be retried */
+    if (!telnet.lock_ready) {
+        critical_section_init(&telnet.lock);
+        telnet.lock_ready = true;
+    }
+
     telnet_ring_init(&telnet.tx, tx_storage, sizeof(tx_storage));
     telnet_ring_init(&telnet.rx, rx_storage, sizeof(rx_storage));
     telnet.lwip_core = (uint8_t) get_core_num();
-    telnet.initialised = true;
 
-    return open_listener(port);
+    /* Initialised only once listening: a failure (port in use, no memory)
+     * can then be retried rather than refused for good */
+    telnet.initialised = open_listener(port);
+
+    return telnet.initialised;
+}
+
+/* After the client's FIN (see on_recv): close once input and output have
+ * both drained and stayed so for TELNET_HALF_CLOSE_LINGER_MS, or after
+ * TELNET_HALF_CLOSE_LIMIT_MS whatever is left */
+static void finish_half_close(void) {
+    struct tcp_pcb *pcb = telnet.client;
+    uint32_t now;
+    bool drained;
+
+    if (pcb == NULL || !telnet.half_closed) {
+        return;
+    }
+
+    now = sys_now();
+
+    critical_section_enter_blocking(&telnet.lock);
+    drained = telnet_ring_count(&telnet.tx) == 0 && telnet_ring_count(&telnet.rx) == 0;
+    critical_section_exit(&telnet.lock);
+
+    drained = drained && telnet.pending == NULL && telnet.replies_length == 0
+              && pcb->unsent == NULL && pcb->unacked == NULL;
+
+    if (!drained) {
+        telnet.half_close_quiet_ms = now;
+    }
+
+    if (now - telnet.half_close_quiet_ms < TELNET_HALF_CLOSE_LINGER_MS
+        && now - telnet.half_closed_ms < TELNET_HALF_CLOSE_LIMIT_MS) {
+        return;
+    }
+
+    /* Input the application never took is acknowledged before closing:
+     * lwIP resets rather than closes a connection with data unread */
+    if (telnet.pending != NULL) {
+        tcp_recved(pcb, (u16_t) (telnet.pending->tot_len - telnet.pending_offset));
+    }
+
+    (void) close_client();
 }
 
 void usb_ncm_telnet_poll(void) {
-    if (!telnet.initialised) {
+    /* Not re-entered from a callback it causes - lwIP's output path, or a
+     * stdio read inside one - which would interleave two send_output()s on
+     * the one staging buffer between its peek and its discard */
+    static bool running;
+
+    if (!telnet.initialised || running) {
         return;
+    }
+
+    running = true;
+
+    /* With the USB link down there is no path to the client, as the HTTP
+     * example also assumes: let it go now, so that output is kept as
+     * history for whoever connects next rather than dropped */
+    if (telnet.client != NULL && !usb_ncm_lwip_link_up()) {
+        abort_client();
     }
 
     send_replies();
     take_pending_input();
     send_output();
+    finish_half_close();
+    running = false;
 }
 
 bool usb_ncm_telnet_connected(void) {

@@ -15,10 +15,51 @@
 #if !defined(PICO_USB_HOST_TEST)
 #include "hardware/resets.h"
 #include "hardware/irq.h"
+#include "hardware/clocks.h"
 #if PICO_USB_RP2040_E5_FIX && (PICO_RP2040_B0_SUPPORTED || PICO_RP2040_B1_SUPPORTED)
 #include "pico/fix/rp2040_usb_device_enumeration.h"
 #define USB_HW_HAVE_E5_FIX 1
 #endif
+#endif
+
+/* See USB_HW_BUFFER_CONTROL_DELAY_CYCLES; set by usb_hw_init() */
+uint32_t usb_hw_buffer_control_delay_cycles = USB_HW_BUFFER_CONTROL_DELAY_MIN_CYCLES;
+
+static void usb_hw_set_buffer_control_delay(void) {
+#if !defined(PICO_USB_HOST_TEST)
+    uint32_t sys_hz = clock_get_hz(clk_sys);
+    uint32_t usb_hz = clock_get_hz(clk_usb);
+    uint32_t cycles = USB_HW_BUFFER_CONTROL_DELAY_MIN_CYCLES;
+
+    if (usb_hz != 0) {
+        uint64_t needed = ((uint64_t) USB_HW_BUFFER_CONTROL_USB_CYCLES * sys_hz + usb_hz - 1) / usb_hz;
+
+        if (needed > cycles) {
+            cycles = (uint32_t) needed;
+        }
+    }
+
+    usb_hw_buffer_control_delay_cycles = cycles;
+#endif
+}
+
+#if !defined(PICO_USB_HOST_TEST)
+/* See usb_lock_init() in usb_platform.h */
+static spin_lock_t *usb_spin_lock;
+
+void usb_lock_init(void) {
+    if (usb_spin_lock == NULL) {
+        usb_spin_lock = spin_lock_init((uint) spin_lock_claim_unused(true));
+    }
+}
+
+uint32_t usb_lock_enter(void) {
+    return spin_lock_blocking(usb_spin_lock);
+}
+
+void usb_lock_exit(uint32_t state) {
+    spin_unlock(usb_spin_lock, state);
+}
 #endif
 
 #define USB_HW_INTERRUPTS_ENABLED ( \
@@ -72,6 +113,7 @@ static void usb_hw_remove_irq_handler(void) {
 }
 
 void usb_hw_init(void) {
+    usb_hw_set_buffer_control_delay();
     usb_hw_reset_controller();
     usb_hw_clear_dpram();
 

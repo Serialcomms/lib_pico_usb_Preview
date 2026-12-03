@@ -125,7 +125,10 @@ bool usb_cdc_stdio_init(usb_cdc_t *cdc) {
     }
 
     stdio_port = cdc;
-    cdc->callbacks.rx_available = stdio_rx_available;
+
+    /* A hook of its own rather than callbacks.rx_available, so that a
+     * later usb_cdc_set_callbacks() by the application cannot unhook it */
+    cdc->stdio_rx_available = stdio_rx_available;
 
     stdio_set_driver_enabled(&stdio_usb_cdc_driver, true);
 

@@ -537,12 +537,35 @@ static uint16_t out_packet_length(usb_endpoint_t *ep, uint8_t buffer) {
     return (len > USB_HW_BUFFER_SIZE) ? USB_HW_BUFFER_SIZE : len;
 }
 
+/* Double buffering assumes the controller fills the two OUT buffers in
+ * strict turn, after short and zero-length packets as well. Should it ever
+ * not - the buffer expected next still waiting for data while the other
+ * has already been filled - the filled one holds the older packet: take
+ * it next, rather than stall behind the empty buffer or, once that fills
+ * too, deliver the two out of order. Counted, so that it shows if it
+ * happens at all. */
+static void out_resync_buffers(usb_endpoint_t *ep) {
+    uint8_t expected = ep->next_buffer;
+    uint8_t other = other_buffer(ep, expected);
+
+    if (other == expected || !ep->armed[expected] || !ep->armed[other]) {
+        return;
+    }
+
+    if (buffer_in_flight(ep, expected) && !buffer_in_flight(ep, other)) {
+        ep->next_buffer = other;
+        usb_device.stats.out_buffer_resyncs++;
+    }
+}
+
 /* Deliver each received packet to the owner in order, copied out of the
  * DPRAM first so that owners may use memcpy() on it. A packet the owner
  * refuses stays in its buffer, the controller NAKs further packets for
  * that buffer, and delivery resumes from the same packet later. */
 static void out_deliver_packets(usb_endpoint_t *ep) {
     uint8_t packet[USB_HW_BUFFER_SIZE];
+
+    out_resync_buffers(ep);
 
     while (ep->armed[ep->next_buffer] && !buffer_in_flight(ep, ep->next_buffer)) {
         uint8_t buffer = ep->next_buffer;
@@ -667,6 +690,25 @@ void usb_endpoint_set_halt(usb_endpoint_t *ep, bool halted) {
     } else {
         out_arm_all_free(ep);
     }
+}
+
+/* CLEAR_FEATURE(ENDPOINT_HALT) from the host. USB 2.0 section 9.4.5: the
+ * data toggle goes back to DATA0 whether or not the endpoint was halted,
+ * because the host resets its own (libusb_clear_halt, WinUsb_ResetPipe, the
+ * Linux error recovery). A device left on DATA1 would see its next packet
+ * dropped as a duplicate in one direction or the other. For an endpoint
+ * that was not halted this runs the whole halt-and-clear, so the owner
+ * unwinds whatever it had in flight exactly as for a real halt. */
+void usb_endpoint_handle_clear_halt(usb_endpoint_t *ep) {
+    if (ep == NULL || !ep->open) {
+        return;
+    }
+
+    if (!ep->halted) {
+        usb_endpoint_set_halt(ep, true);
+    }
+
+    usb_endpoint_set_halt(ep, false);
 }
 
 bool usb_endpoint_is_halted(const usb_endpoint_t *ep) {

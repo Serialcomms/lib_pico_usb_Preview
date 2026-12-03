@@ -301,7 +301,11 @@ static bool handle_endpoint_request(const usb_setup_packet_t *setup) {
                 return false;
             }
             if (!endpoint_zero) {
-                usb_endpoint_set_halt(ep, setup->bRequest == USB_REQUEST_SET_FEATURE);
+                if (setup->bRequest == USB_REQUEST_SET_FEATURE) {
+                    usb_endpoint_set_halt(ep, true);
+                } else {
+                    usb_endpoint_handle_clear_halt(ep);
+                }
             }
             usb_control_ack();
             return true;

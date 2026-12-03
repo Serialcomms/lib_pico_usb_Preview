@@ -13,6 +13,7 @@
 #include "pico_usb/usb_cdc.h"
 #include "pico_usb/usb_class.h"
 #include "pico_usb/usb_device.h"
+#include "../core/usb_platform.h"
 
 #if !defined(PICO_USB_HOST_TEST)
 #include "pico/time.h"
@@ -29,6 +30,7 @@
 
 _Static_assert(IS_POWER_OF_TWO(PICO_USB_CDC_TX_BUFFER_SIZE), "PICO_USB_CDC_TX_BUFFER_SIZE must be a power of two");
 _Static_assert(IS_POWER_OF_TWO(PICO_USB_CDC_RX_BUFFER_SIZE), "PICO_USB_CDC_RX_BUFFER_SIZE must be a power of two");
+_Static_assert(PICO_USB_CDC_RX_BUFFER_SIZE >= CDC_BULK_PACKET_SIZE, "PICO_USB_CDC_RX_BUFFER_SIZE must hold a whole packet (64)");
 
 /* Class-specific functional descriptor sizes (CDC 1.2 section 5.2.3) */
 #define CDC_HEADER_LENGTH               5
@@ -201,6 +203,9 @@ static bool rx_out_packet(usb_endpoint_t *ep, void *context, const uint8_t *data
     if (len > 0) {
         usb_ring_buffer_write(&cdc->rx, data, len);
 
+        if (cdc->stdio_rx_available != NULL) {
+            cdc->stdio_rx_available(cdc);
+        }
         if (cdc->callbacks.rx_available != NULL) {
             cdc->callbacks.rx_available(cdc);
         }
@@ -230,18 +235,19 @@ static void notification_send_serial_state(usb_cdc_t *cdc) {
 
     if (usb_endpoint_write(cdc->notification_ep, packet, sizeof(packet))) {
         cdc->serial_state_sent = state;
-        cdc->serial_state_pending = false;
     }
 }
 
+/* Whether to send is decided from the state alone - requested against last
+ * sent - with no separate "pending" flag: a flag written by both thread code
+ * and the interrupt could be cleared by one just after the other set it,
+ * losing a change until the next one */
 static void notification_in_ready(usb_endpoint_t *ep, void *context) {
     (void) ep;
     usb_cdc_t *cdc = context;
 
-    if (cdc->serial_state_pending && cdc->serial_state != cdc->serial_state_sent) {
+    if (cdc->serial_state != cdc->serial_state_sent) {
         notification_send_serial_state(cdc);
-    } else {
-        cdc->serial_state_pending = false;
     }
 }
 
@@ -262,16 +268,26 @@ static void cdc_configured(void *instance, bool configured) {
     cdc->in_ep = NULL;
     cdc->out_ep = NULL;
     cdc->serial_state_sent = 0;
-    cdc->serial_state_pending = false;
     cdc->tx_zero_length_needed = false;
+    cdc->suspended = false;
+
+    /* The automatic modem lines follow DTR, which a new session starts
+     * without: do not tell the host DCD and DSR are up from the last one */
+    if (!cdc->config.manual_serial_state) {
+        cdc->serial_state = 0;
+    }
 
     if (!configured) {
         return;
     }
 
-    /* A fresh session: anything left from before is stale */
+    /* A fresh session: anything left from before is stale. Clearing the
+     * receive ring moves its read index, which belongs to the reader, so
+     * this takes the lock the reader holds across a read */
+    uint32_t state = usb_lock_enter();
     usb_ring_buffer_clear(&cdc->tx);
     usb_ring_buffer_clear(&cdc->rx);
+    usb_lock_exit(state);
 
     cdc->notification_ep = usb_endpoint_open(cdc->notification_address, USB_TRANSFER_TYPE_INTERRUPT,
                                              CDC_NOTIFICATION_PACKET_SIZE, &notification_handler, cdc);
@@ -281,7 +297,6 @@ static void cdc_configured(void *instance, bool configured) {
     cdc->configured = (cdc->notification_ep != NULL && cdc->in_ep != NULL && cdc->out_ep != NULL);
 
     if (cdc->configured && cdc->serial_state != 0) {
-        cdc->serial_state_pending = true;
         notification_send_serial_state(cdc);
     }
 }
@@ -398,12 +413,21 @@ static bool cdc_control_request(void *instance, const usb_setup_packet_t *setup)
     }
 }
 
+/* A suspended host reads nothing, so the port counts as closed until it
+ * resumes: writers stop waiting on a ring that cannot drain */
+static void cdc_suspended(void *instance, bool suspended) {
+    usb_cdc_t *cdc = instance;
+
+    cdc->suspended = suspended;
+}
+
 static const usb_class_driver_t cdc_class_driver = {
     .name = "CDC/ACM",
     .interface_count = 2,
     .build_descriptors = cdc_build_descriptors,
     .configured = cdc_configured,
     .control_request = cdc_control_request,
+    .suspended = cdc_suspended,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -428,6 +452,13 @@ static void init_ring_buffers(usb_cdc_t *cdc) {
 
     usb_ring_buffer_init(&cdc->tx, tx_storage, tx_size);
     usb_ring_buffer_init(&cdc->rx, rx_storage, rx_size);
+
+    /* A received packet is taken only if the whole of it fits, so a ring
+     * smaller than one packet would NAK the host for ever: use the
+     * built-in buffer instead */
+    if (usb_ring_buffer_capacity(&cdc->rx) < CDC_BULK_PACKET_SIZE || rx_size == 0) {
+        usb_ring_buffer_init(&cdc->rx, cdc->rx_default_storage, sizeof(cdc->rx_default_storage));
+    }
 }
 
 void usb_cdc_init(usb_cdc_t *cdc, const usb_cdc_config_t *config) {
@@ -442,6 +473,7 @@ void usb_cdc_init(usb_cdc_t *cdc, const usb_cdc_config_t *config) {
 
     cdc->line_coding = default_line_coding;
     init_ring_buffers(cdc);
+    usb_lock_init();
 
     usb_class_register(&cdc_class_driver, cdc);
 }
@@ -455,7 +487,7 @@ void usb_cdc_set_callbacks(usb_cdc_t *cdc, const usb_cdc_callbacks_t *callbacks)
 }
 
 bool usb_cdc_connected(const usb_cdc_t *cdc) {
-    return cdc->configured && usb_cdc_get_dtr(cdc);
+    return cdc->configured && !cdc->suspended && usb_cdc_get_dtr(cdc);
 }
 
 bool usb_cdc_get_dtr(const usb_cdc_t *cdc) {
@@ -490,8 +522,13 @@ static void rx_resume_if_held(usb_cdc_t *cdc) {
     }
 }
 
+/* Reads hold the lock so that the interrupt's clear on reconfiguration
+ * cannot land between a look at the ring and the move of its read index */
 uint32_t usb_cdc_read(usb_cdc_t *cdc, uint8_t *buf, uint32_t len) {
+    uint32_t state = usb_lock_enter();
     uint32_t count = usb_ring_buffer_read(&cdc->rx, buf, len);
+
+    usb_lock_exit(state);
 
     rx_resume_if_held(cdc);
 
@@ -500,7 +537,10 @@ uint32_t usb_cdc_read(usb_cdc_t *cdc, uint8_t *buf, uint32_t len) {
 
 int usb_cdc_read_char(usb_cdc_t *cdc) {
     uint8_t c;
+    uint32_t state = usb_lock_enter();
     bool got_one = usb_ring_buffer_read_byte(&cdc->rx, &c);
+
+    usb_lock_exit(state);
 
     rx_resume_if_held(cdc);
 
@@ -508,7 +548,10 @@ int usb_cdc_read_char(usb_cdc_t *cdc) {
 }
 
 void usb_cdc_read_flush(usb_cdc_t *cdc) {
+    uint32_t state = usb_lock_enter();
+
     usb_ring_buffer_clear(&cdc->rx);
+    usb_lock_exit(state);
     rx_resume_if_held(cdc);
 }
 
@@ -526,7 +569,12 @@ uint32_t usb_cdc_write(usb_cdc_t *cdc, const uint8_t *buf, uint32_t len) {
         return 0;
     }
 
+    /* The transmit ring has one consumer, the interrupt, but may have
+     * several producers: thread code on either core, and callbacks running
+     * in the interrupt (an echo, say). The lock makes each write whole. */
+    uint32_t state = usb_lock_enter();
     queued = usb_ring_buffer_write(&cdc->tx, buf, len);
+    usb_lock_exit(state);
 
     if (queued > 0) {
         /* The interrupt handler moves it to the endpoint; this works from
@@ -578,8 +626,6 @@ void usb_cdc_set_serial_state(usb_cdc_t *cdc, uint8_t state) {
     if (ep == NULL || !cdc->configured || state == cdc->serial_state_sent) {
         return;
     }
-
-    cdc->serial_state_pending = true;
 
     /* notification_in_ready() sends it from the interrupt */
     usb_endpoint_request_service(ep);

@@ -38,6 +38,7 @@
 #include "pico_usb/usb_ncm.h"
 #include "pico_usb/usb_class.h"
 #include "pico_usb/usb_device.h"
+#include "../core/usb_platform.h"
 
 #if !defined(PICO_USB_HOST_TEST)
 #include "pico/unique_id.h"
@@ -86,6 +87,11 @@ _Static_assert(PICO_USB_NCM_NTB_IN_SIZE >= USB_NCM_NTB_MIN_SIZE,
                "PICO_USB_NCM_NTB_IN_SIZE is below the NCM 1.0 minimum of 2048");
 _Static_assert(PICO_USB_NCM_NTB_OUT_SIZE >= USB_NCM_NTB_MIN_SIZE,
                "PICO_USB_NCM_NTB_OUT_SIZE is below the NCM 1.0 minimum of 2048");
+
+/* NTB-16 cannot describe a longer block, and the sizes are held in 16 bits:
+ * 65536 would wrap to 0 and every frame be dropped */
+_Static_assert(PICO_USB_NCM_NTB_IN_SIZE <= 0xFFFF, "PICO_USB_NCM_NTB_IN_SIZE must not exceed 65535 (NTB-16)");
+_Static_assert(PICO_USB_NCM_NTB_OUT_SIZE <= 0xFFFF, "PICO_USB_NCM_NTB_OUT_SIZE must not exceed 65535 (NTB-16)");
 
 /* One frame of the full MTU, with its pointer table, must always fit in a
  * transmitted block, or a frame that size could never be sent at all */
@@ -822,7 +828,11 @@ static void rx_complete_block(usb_ncm_t *ncm, uint16_t packet_len) {
     if (!rx_nth16_is_valid(ncm->rx_ntb, ncm->rx_ntb_len, &block_length, &ndp_index)
         || !rx_read_datagrams(ncm->rx_ntb, block_length, ndp_index, datagrams, &count)) {
         ncm->rx_blocks_rejected++;
-        ncm->rx_discarding = packet_len >= NCM_BULK_PACKET_SIZE;
+
+        /* A full last packet means a zero-length packet follows - unless
+         * the transfer reached dwNtbOutMaxSize, which the host ends without
+         * one. Discarding then would eat the start of the next, good block. */
+        ncm->rx_discarding = packet_len >= NCM_BULK_PACKET_SIZE && ncm->rx_ntb_len < PICO_USB_NCM_NTB_OUT_SIZE;
         rx_start_new_block(ncm);
         return;
     }
@@ -997,7 +1007,16 @@ static const usb_endpoint_handler_t in_handler = { .in_ready = tx_in_ready, .hal
 static const usb_endpoint_handler_t out_handler = { .out_packet = rx_out_packet, .halted = rx_halted };
 
 static void data_reset_state(usb_ncm_t *ncm) {
+    /* Both queues are cleared under the lock their thread-side users hold:
+     * usb_ncm_read_frame() across its look, copy and release of a frame
+     * (clearing the receive queue moves the reader's index, and makes room
+     * for a new block in the buffer it may be copying from), and
+     * usb_ncm_write_frame() across its length word and body */
+    uint32_t state = usb_lock_enter();
     usb_ring_buffer_clear(&ncm->tx_queue);
+    usb_ring_buffer_clear(&ncm->rx_descriptors);
+    usb_lock_exit(state);
+
     ncm->tx_ntb_len = 0;
     ncm->tx_ntb_sent = 0;
     ncm->tx_zero_length_needed = false;
@@ -1005,7 +1024,6 @@ static void data_reset_state(usb_ncm_t *ncm) {
     /* wSequence counts the blocks of one data session, so it starts again
      * when the host brings the interface up (NCM 1.0 section 3.2.1) */
     ncm->tx_sequence = 0;
-    usb_ring_buffer_clear(&ncm->rx_descriptors);
     ncm->rx_discarding = false;
     rx_start_new_block(ncm);
 }
@@ -1130,7 +1148,11 @@ static bool handle_set_interface(usb_ncm_t *ncm, const usb_setup_packet_t *setup
     }
 
     if (!data_select(ncm, (uint8_t) alternate)) {
-        return false;               /* no DPRAM for the bulk pair */
+        /* No DPRAM for the bulk pair. data_select() has already closed
+         * them, so the interface is in effect on setting 0 now: say so to
+         * GET_INTERFACE rather than repeating a 1 with no endpoints open. */
+        ncm->alternate_setting = 0;
+        return false;
     }
 
     ncm->alternate_setting = (uint8_t) alternate;
@@ -1385,7 +1407,10 @@ static void ncm_configured(void *instance, bool configured) {
      * having to do anything. The data interface is still on alternate
      * setting 0 at this point, so no frame moves until the host asks for
      * setting 1. */
-    if (PICO_USB_NCM_LINK_UP_ON_CONFIGURE) {
+    if (ncm->link_requested >= 0 ? ncm->link_requested != 0 : PICO_USB_NCM_LINK_UP_ON_CONFIGURE) {
+        /* An application that has set the link itself keeps its choice
+         * across re-enumeration, rather than having the default override
+         * it - or, with the default off, never seeing its link come up */
         ncm->link_up = true;
         notification_send_pending(ncm);
     }
@@ -1428,6 +1453,8 @@ void usb_ncm_init(usb_ncm_t *ncm, const usb_ncm_config_t *config) {
     }
 
     ncm->ntb_in_size = PICO_USB_NCM_NTB_IN_SIZE;
+    ncm->link_requested = -1;
+    usb_lock_init();
 
     /* Before usb_device_init(), so before the USB interrupt exists. The
      * MAC address is settled here, once, and never looked up again. */
@@ -1462,6 +1489,7 @@ bool usb_ncm_data_enabled(const usb_ncm_t *ncm) {
 void usb_ncm_set_link_up(usb_ncm_t *ncm, bool up) {
     usb_endpoint_t *ep = ncm->notification_ep;   /* read once: the interrupt may clear it */
 
+    ncm->link_requested = up ? 1 : 0;
     ncm->link_up = up;
 
     if (ep == NULL || !ncm->configured) {
@@ -1503,6 +1531,7 @@ uint16_t usb_ncm_read_frame(usb_ncm_t *ncm, uint8_t *buf, uint16_t max_len) {
     uint16_t index;
     uint16_t length;
     uint16_t copied = 0;
+    uint32_t state = usb_lock_enter();      /* see data_reset_state() */
 
     if (rx_peek_datagram(ncm, &index, &length)) {
         /* Half an Ethernet frame is worse than none, so an undersized
@@ -1520,6 +1549,7 @@ uint16_t usb_ncm_read_frame(usb_ncm_t *ncm, uint8_t *buf, uint16_t max_len) {
         usb_ring_buffer_skip(&ncm->rx_descriptors, USB_NCM_RX_DESCRIPTOR_LENGTH);
     }
 
+    usb_lock_exit(state);
     rx_resume_if_held(ncm);
 
     return copied;
@@ -1645,8 +1675,13 @@ bool usb_ncm_write_frame(usb_ncm_t *ncm, const uint8_t *frame, uint16_t len) {
      * the interrupt will not take the frame until all of it is there (see
      * tx_peek_frame_length). */
     write_u16(header, (uint16_t) (NCM_TX_QUEUE_TAG | len));
+
+    /* Under the lock, so that the interrupt's clear of the queue on
+     * SET_INTERFACE cannot fall between the length word and the body */
+    uint32_t state = usb_lock_enter();
     usb_ring_buffer_write(&ncm->tx_queue, header, sizeof(header));
     usb_ring_buffer_write(&ncm->tx_queue, frame, len);
+    usb_lock_exit(state);
 
     /* The interrupt packs it into an NTB; this works from either core */
     usb_endpoint_request_service(ep);

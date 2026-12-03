@@ -48,6 +48,7 @@ if (NOT TARGET pico_usb_core)
         hardware_structs
         hardware_irq
         hardware_resets
+        hardware_clocks
         hardware_sync
         hardware_timer
         hardware_watchdog

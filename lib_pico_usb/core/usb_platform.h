@@ -66,6 +66,15 @@ static inline void usb_wait_ms(uint32_t ms) {
     busy_wait_ms(ms);
 }
 
+/* A lock shared by thread code on either core and the USB interrupt, for
+ * the few places where a ring buffer has more than one writer. It masks
+ * interrupts on this core and takes a hardware spin lock against the
+ * other, so hold it only for a short copy. usb_lock_init() claims the spin
+ * lock and must run in thread context before the first usb_lock_enter(). */
+void usb_lock_init(void);
+uint32_t usb_lock_enter(void);
+void usb_lock_exit(uint32_t state);
+
 /* Reset the chip, into BOOTSEL or the application. Does not return. */
 void usb_platform_reboot(bool to_bootsel);
 

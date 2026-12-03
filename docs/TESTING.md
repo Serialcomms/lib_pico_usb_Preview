@@ -36,7 +36,10 @@ as the host.
   edge cases; STALL of unsupported requests; endpoint halt; HID GET/SET_REPORT
   and IDLE; CDC line coding, control lines, break and SERIAL_STATE; bulk
   transfer through both buffers with data toggle checks; receive flow
-  control; zero-length OUT; Microsoft OS descriptors; suspend/resume;
+  control; zero-length OUT; Microsoft OS descriptors; suspend/resume, a
+  bus reset ending a suspend, remote wakeup and its 5 ms rule; CLEAR_FEATURE
+  on an endpoint that was not halted; CDC not connected while suspended;
+  a CDC receive buffer smaller than a packet; disconnect before init;
   re-enumeration.
 * **NCM:** alone and composite with CDC and HID; `GET_NTB_PARAMETERS`;
   alternate settings; NTB transmit of one frame, several aggregated, an
@@ -50,14 +53,20 @@ as the host.
   claim-everything build with no netif; ARP and ping end to end with
   checksums; the DHCP client against a fake server, including option 42,
   restarting discovery, and restarting with the link.
+* **Telnet console:** the input ring, the IAC filter and option
+  negotiation (RFC 1143, including a DONT refusing the device's offer).
 * **ncm_http's `http_server.c`:** requests split at every byte; bare LF and
   CRLF; query strings; 404, `HEAD` and 405; over-long paths rejected rather
   than truncated; a client that never finishes its headers; responses
   handed out in pieces across the header/body seam; refused writes; page
   truncation; finite connection slots returned when a client vanishes.
 
-Not covered: `ncm_http`'s lwIP callbacks in `main.c`, since the simulator
-has no TCP peer; they are covered on hardware.
+Not covered, since the simulator has no TCP peer: `ncm_http`'s lwIP
+callbacks in `main.c` and the telnet TCP side (`usb_ncm_telnet.c`); both are
+covered on hardware. Also not covered: the RP2040-E15 workaround (the
+harness builds without `PICO_RP2040`) and the double-buffered OUT resync
+(the simulated controller always fills buffers in turn). On hardware,
+`out_buffer_resyncs` in `usb_device_get_stats()` should stay 0.
 
 Everything runs clean under AddressSanitizer and UBSan, which is the real
 check behind the malformed-block, malformed-DHCP and truncation cases.

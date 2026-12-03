@@ -99,6 +99,9 @@ typedef struct {
     uint32_t e15_deferrals;         /* bulk IN buffers delayed by the E15 fix */
     uint32_t in_buffer_busy;        /* IN buffer refilled while the controller still had it:
                                      * should stay 0; non-zero means corrupted packets */
+    uint32_t out_buffer_resyncs;    /* double-buffered OUT completed out of the expected
+                                     * order and was put back in step: should stay 0 */
+    uint32_t remote_wakeups;        /* resumes this device signalled */
 } usb_device_stats_t;
 
 /* Build the descriptors from the registered class instances, initialise the
@@ -139,7 +142,12 @@ uint16_t usb_device_get_frame_number(void);
 bool usb_device_remote_wakeup_enabled(void);
 
 /* Signal resume to a suspended host. Returns false if the device is not
- * suspended or the host has not enabled remote wakeup. */
+ * suspended, the host has not enabled remote wakeup, or the bus has been
+ * suspended for less than the 5 ms USB 2.0 section 7.1.7.7 requires before
+ * a device may signal (try again shortly). On true the suspend is over:
+ * the classes and the suspended callback are told so from the USB
+ * interrupt, without waiting for the host's resume to be seen. Safe from
+ * either core. */
 bool usb_device_remote_wakeup(void);
 
 /* Enable or disable the start-of-frame callback (1 kHz) */

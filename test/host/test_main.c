@@ -120,11 +120,18 @@ static struct {
     uint16_t hid_set_report_len;
     uint8_t hid_set_report_type;
     int hid_report_sent_calls;
+    int suspended_calls;
+    bool suspended;
 } events;
 
 static void on_configured(bool configured) {
     events.configured_calls++;
     events.configured = configured;
+}
+
+static void on_suspended(bool suspended) {
+    events.suspended_calls++;
+    events.suspended = suspended;
 }
 
 static void on_line_coding(usb_cdc_t *cdc, const usb_cdc_line_coding_t *coding) {
@@ -174,7 +181,7 @@ static void bring_up_device(void) {
         .product = PRODUCT_NAME,
         .max_power_ma = 100,
     };
-    static const usb_device_callbacks_t device_callbacks = { .configured = on_configured };
+    static const usb_device_callbacks_t device_callbacks = { .configured = on_configured, .suspended = on_suspended };
     static const usb_cdc_callbacks_t cdc_callbacks = {
         .line_coding_changed = on_line_coding,
         .line_state_changed = on_line_state,
@@ -557,6 +564,33 @@ TEST(test_endpoint_halt) {
     CHECK_EQ(len, 3);
 }
 
+/* USB 2.0 section 9.4.5: CLEAR_FEATURE(ENDPOINT_HALT) resets the data
+ * toggle even on an endpoint that is not halted, as the host resets its
+ * own (libusb_clear_halt, WinUsb_ResetPipe). One report has gone, so the
+ * device's next would be DATA1; after the clear it must be DATA0. */
+TEST(test_clear_halt_on_running_endpoint_resets_toggle) {
+    uint8_t packet[64];
+    uint16_t len;
+    uint8_t report[3] = { 1, 2, 3 };
+
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    CHECK(usb_hid_send_report(&joystick, 0, report, sizeof(report)));
+    CHECK_EQ(sim_in_poll(HID_EP, packet, &len), SIM_OK);
+
+    CHECK_EQ(sim_control(0x02, USB_REQUEST_CLEAR_FEATURE, USB_FEATURE_ENDPOINT_HALT, 0x80 | HID_EP, NULL, 0, NULL, 0, NULL), SIM_OK);
+    sim_reset_endpoint_toggles(HID_EP);
+    CHECK_EQ(sim_control(0x82, USB_REQUEST_GET_STATUS, 0, 0x80 | HID_EP, NULL, 2, reply, sizeof(reply), &reply_len), SIM_OK);
+    CHECK_EQ(reply[0], 0);
+    CHECK(usb_hid_ready(&joystick));
+
+    report[0] = 9;
+    CHECK(usb_hid_send_report(&joystick, 0, report, sizeof(report)));
+    CHECK_EQ(sim_in_poll(HID_EP, packet, &len), SIM_OK);     /* the sim checks DATA0 */
+    CHECK_EQ(packet[0], 9);
+}
+
 TEST(test_hid_requests_and_reports) {
     uint8_t packet[64];
     uint16_t len;
@@ -901,6 +935,67 @@ TEST(test_suspend_resume) {
     CHECK(usb_device_is_configured());
 }
 
+/* A suspended host reads nothing, so an open port reports itself closed
+ * until the host resumes, and stdio writers stop waiting on it */
+TEST(test_cdc_not_connected_while_suspended) {
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+    open_port();
+    CHECK(usb_cdc_connected(&serial));
+
+    sim_suspend();
+    CHECK(!usb_cdc_connected(&serial));
+    CHECK(usb_cdc_get_dtr(&serial));                    /* the line state itself is kept */
+
+    sim_resume();
+    CHECK(usb_cdc_connected(&serial));
+}
+
+/* A host may end a suspend with a bus reset rather than resume signalling;
+ * the application must still be told the suspend is over */
+TEST(test_bus_reset_ends_suspend) {
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    sim_suspend();
+    CHECK(events.suspended);
+    CHECK_EQ(events.suspended_calls, 1);
+
+    sim_bus_reset();
+    CHECK(!usb_device_is_suspended());
+    CHECK(!events.suspended);
+    CHECK_EQ(events.suspended_calls, 2);
+
+    /* And a resume after that has nothing left to end */
+    sim_resume();
+    CHECK_EQ(events.suspended_calls, 2);
+}
+
+/* Remote wakeup waits out the 5 ms minimum suspend, and ends the suspend
+ * itself rather than relying on a resume-from-host interrupt that the
+ * controller may not raise for resume the device started */
+TEST(test_remote_wakeup_ends_suspend) {
+    bring_up_device();
+    usb_device.config.remote_wakeup = true;
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK_EQ(sim_control(0x00, USB_REQUEST_SET_FEATURE, USB_FEATURE_DEVICE_REMOTE_WAKEUP, 0, NULL, 0, NULL, 0, NULL), SIM_OK);
+    CHECK(usb_device_remote_wakeup_enabled());
+
+    sim_suspend();
+    CHECK(events.suspended);
+    CHECK(!usb_device_remote_wakeup());                 /* too soon after suspend */
+
+    sim_advance_time_us(5000);
+    CHECK(usb_device_remote_wakeup());
+    CHECK(!usb_device_is_suspended());
+    CHECK(!events.suspended);
+    CHECK_EQ(usb_device_get_stats()->remote_wakeups, 1);
+
+    /* A resume-from-host interrupt afterwards finds nothing to end */
+    sim_resume();
+    CHECK_EQ(events.suspended_calls, 2);
+}
+
 TEST(test_setup_interrupting_a_transfer) {
     bring_up_device();
     sim_bus_reset();
@@ -1205,6 +1300,7 @@ TEST(test_telnet_own_option_turned_off_and_on_once_each) {
     uint8_t reply[TELNET_REPLY_LENGTH];
 
     telnet_options_offer(&options, offer);
+    CHECK_EQ(answer(&options, TELNET_DO, TELNET_OPTION_ECHO, reply), 0);       /* offer accepted */
 
     CHECK_EQ(answer(&options, TELNET_DONT, TELNET_OPTION_ECHO, reply), TELNET_REPLY_LENGTH);
     CHECK(reply_is(reply, TELNET_WONT, TELNET_OPTION_ECHO));
@@ -1214,6 +1310,24 @@ TEST(test_telnet_own_option_turned_off_and_on_once_each) {
     CHECK_EQ(answer(&options, TELNET_DO, TELNET_OPTION_ECHO, reply), TELNET_REPLY_LENGTH);
     CHECK(reply_is(reply, TELNET_WILL, TELNET_OPTION_ECHO));
     CHECK(options.echo);
+}
+
+/* RFC 1143: a DONT that refuses the device's own WILL is the answer to it,
+ * and is not itself answered with WONT */
+TEST(test_telnet_refusal_of_the_offer_gets_no_reply) {
+    telnet_options_t options;
+    uint8_t offer[TELNET_OFFER_LENGTH];
+    uint8_t reply[TELNET_REPLY_LENGTH];
+
+    telnet_options_offer(&options, offer);
+    CHECK_EQ(answer(&options, TELNET_DONT, TELNET_OPTION_ECHO, reply), 0);
+    CHECK(!options.echo);
+    CHECK_EQ(answer(&options, TELNET_DONT, TELNET_OPTION_SGA, reply), 0);
+    CHECK(!options.sga);
+
+    /* Asked for later, they are turned on with a WILL as usual */
+    CHECK_EQ(answer(&options, TELNET_DO, TELNET_OPTION_ECHO, reply), TELNET_REPLY_LENGTH);
+    CHECK(reply_is(reply, TELNET_WILL, TELNET_OPTION_ECHO));
 }
 
 TEST(test_telnet_unknown_options_refused_without_loops) {
@@ -2544,6 +2658,53 @@ TEST(test_ncm_reports_the_link_again_when_the_host_reselects_the_interface) {
     }
 
     CHECK(connection_notifications >= 1);
+}
+
+/* The link state an application sets is the one each configuration starts
+ * with: set down before enumeration it stays down, rather than being
+ * overridden by PICO_USB_NCM_LINK_UP_ON_CONFIGURE; set up, it survives a
+ * re-enumeration */
+TEST(test_ncm_application_link_state_survives_configuration) {
+    uint8_t packet[64];
+    uint16_t len;
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    usb_ncm_set_link_up(&net, false);
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    CHECK(!net.link_up);
+    CHECK_EQ(sim_in_poll(NCM_NOTIFICATION_EP, packet, &len), SIM_NAK);
+
+    usb_ncm_set_link_up(&net, true);
+    CHECK_EQ(sim_set_configuration(0), SIM_OK);
+    CHECK_EQ(sim_set_configuration(1), SIM_OK);
+    CHECK(net.link_up);
+    CHECK_EQ(sim_in_poll(NCM_NOTIFICATION_EP, packet, &len), SIM_OK);
+    CHECK_EQ(packet[1], USB_CDC_NOTIFY_CONNECTION_SPEED_CHANGE);
+}
+
+/* A disconnect asked for before usb_device_init() has nothing to do and
+ * no interrupt to wait for: it must return rather than spin */
+TEST(test_disconnect_before_init_returns) {
+    sim_reset();
+    memset(&usb_device, 0, sizeof(usb_device));
+    sim_set_core(1);
+    usb_device_disconnect();
+    CHECK(!usb_device.disconnect_requested);
+    sim_set_core(0);
+}
+
+/* A receive buffer smaller than one packet could never take one; the
+ * port falls back to its built-in buffer */
+TEST(test_cdc_receive_buffer_smaller_than_a_packet_is_replaced) {
+    static uint8_t tiny[32];
+    usb_cdc_t port;
+    usb_cdc_config_t config = { .rx_storage = tiny, .rx_size = sizeof(tiny) };
+
+    sim_reset();
+    memset(&usb_device, 0, sizeof(usb_device));
+    usb_cdc_init(&port, &config);
+    CHECK_EQ(usb_ring_buffer_capacity(&port.rx), PICO_USB_CDC_RX_BUFFER_SIZE);
 }
 
 TEST(test_ncm_notifications) {
@@ -6267,6 +6428,7 @@ int main(void) {
     run_test_string_descriptors();
     run_test_configuration_and_status();
     run_test_endpoint_halt();
+    run_test_clear_halt_on_running_endpoint_resets_toggle();
     run_test_hid_requests_and_reports();
     run_test_cdc_line_requests();
     run_test_cdc_transmit();
@@ -6274,6 +6436,9 @@ int main(void) {
     run_test_cdc_serial_state_notification();
     run_test_bus_reset_and_reenumeration();
     run_test_suspend_resume();
+    run_test_cdc_not_connected_while_suspended();
+    run_test_bus_reset_ends_suspend();
+    run_test_remote_wakeup_ends_suspend();
     run_test_setup_interrupting_a_transfer();
     run_test_cdc_zero_length_packet_ends_transfer();
     run_test_cdc_held_packet_released_by_empty_read();
@@ -6298,6 +6463,7 @@ int main(void) {
     run_test_telnet_offer_is_will_echo_will_sga();
     run_test_telnet_acceptance_of_the_offer_gets_no_reply();
     run_test_telnet_own_option_turned_off_and_on_once_each();
+    run_test_telnet_refusal_of_the_offer_gets_no_reply();
     run_test_telnet_unknown_options_refused_without_loops();
     run_test_telnet_client_sga_accepted_once();
     run_test_ms_os_string_absent_without_a_compatible_id();
@@ -6318,6 +6484,9 @@ int main(void) {
     run_test_ncm_alternate_settings();
     run_test_ncm_reports_the_link_again_when_the_host_reselects_the_interface();
     run_test_ncm_notifications();
+    run_test_ncm_application_link_state_survives_configuration();
+    run_test_disconnect_before_init_returns();
+    run_test_cdc_receive_buffer_smaller_than_a_packet_is_replaced();
     run_test_ncm_set_interface_to_the_same_setting();
     run_test_ncm_set_ntb_input_size_is_honoured();
     run_test_ncm_halt_discards_part_sent_block();

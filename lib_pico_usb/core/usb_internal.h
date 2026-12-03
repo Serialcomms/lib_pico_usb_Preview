@@ -28,9 +28,17 @@
 #define USB_HW_BUFFER_SIZE          64      /* one hardware buffer, full speed */
 #define USB_HW_EP0_MAX_PACKET       64
 
-/* Cycles the SIE needs between a buffer control write that clears AVAILABLE
- * and the one that sets it (datasheet 4.1.2.5.1, concurrent access) */
-#define USB_HW_BUFFER_CONTROL_DELAY_CYCLES  12
+/* Cycles needed between a buffer control write that clears AVAILABLE and
+ * the one that sets it (datasheet 4.1.2.5.1, concurrent access). The
+ * datasheet's 12 clk_sys cycles stand for 3 clk_usb cycles at the stock
+ * clocks (48 MHz USB, 125-150 MHz system); a faster clk_sys needs more, so
+ * usb_hw_init() works the figure out from the clocks actually running and
+ * never uses less than 12. */
+#define USB_HW_BUFFER_CONTROL_DELAY_MIN_CYCLES  12
+#define USB_HW_BUFFER_CONTROL_USB_CYCLES        3
+
+extern uint32_t usb_hw_buffer_control_delay_cycles;
+#define USB_HW_BUFFER_CONTROL_DELAY_CYCLES  usb_hw_buffer_control_delay_cycles
 
 /* Bits of one 16-bit half of a buffer control register */
 #define USB_BUF_LEN_MASK            0x03FF
@@ -135,6 +143,9 @@ typedef struct {
     uint8_t pending_address;            /* applied after the SET_ADDRESS status stage */
     uint8_t irq_core;                   /* core that services the USB interrupt */
     volatile bool disconnect_requested; /* usb_device_disconnect() from the other core */
+    bool initialised;                   /* usb_device_init() has run: the interrupt is live */
+    volatile bool wakeup_requested;     /* usb_device_remote_wakeup(): done by the interrupt */
+    uint32_t suspended_at_us;           /* usb_time_us() when the bus suspended */
     usb_reboot_request_t pending_reboot; /* carried out after the next status stage */
 
     usb_class_instance_t classes[PICO_USB_MAX_CLASS_INSTANCES];
@@ -178,6 +189,7 @@ usb_endpoint_t *usb_endpoint_lookup(uint8_t address);
 void usb_endpoint_handle_buffer_done(uint8_t endpoint_number, bool in);
 void usb_endpoint_run_requests(void);
 void usb_endpoint_handle_sof(void);
+void usb_endpoint_handle_clear_halt(usb_endpoint_t *ep);
 
 /* ------------------------------------------------------------------------- */
 /* usb_control.c                                                             */

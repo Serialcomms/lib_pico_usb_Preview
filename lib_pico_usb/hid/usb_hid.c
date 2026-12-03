@@ -13,6 +13,12 @@
 #include "pico_usb/usb_hid.h"
 #include "pico_usb/usb_class.h"
 #include "pico_usb/usb_device.h"
+#include "../core/usb_platform.h"
+
+/* GET_REPORT is built in, and SET_REPORT received into, the control
+ * buffer */
+_Static_assert(PICO_USB_HID_MAX_REPORT_SIZE <= PICO_USB_CONTROL_BUFFER_SIZE,
+               "PICO_USB_HID_MAX_REPORT_SIZE must not exceed PICO_USB_CONTROL_BUFFER_SIZE");
 
 #define HID_BCD_VERSION             0x0111
 #define HID_DEFAULT_POLL_MS         10
@@ -126,6 +132,9 @@ static void in_ready(usb_endpoint_t *ep, void *context) {
     uint8_t index = instance_index(hid);
 
     if (pending_report[index].pending) {
+        /* The flag before the report it guards, for a sender on the other
+         * core */
+        usb_memory_barrier();
         if (usb_endpoint_write(ep, pending_report[index].data, pending_report[index].len)) {
             pending_report[index].pending = false;
         }
@@ -238,6 +247,12 @@ static bool handle_get_report(usb_hid_t *hid, const usb_setup_packet_t *setup) {
 
     if (len == 0) {
         return false;
+    }
+
+    /* A callback that claims more than it was given room for must not
+     * have the reply read past the buffer */
+    if (len > max_len) {
+        len = max_len;
     }
 
     usb_control_send(buf, (uint16_t) (len + offset));
@@ -398,6 +413,7 @@ void usb_hid_init(usb_hid_t *hid, const usb_hid_config_t *config) {
     memset(hid, 0, sizeof(*hid));
     hid->config = *config;
     hid->protocol = USB_HID_PROTOCOL_MODE_REPORT;
+    usb_lock_init();
 
     if (remember_instance(hid)) {
         pending_report[instance_index(hid)].pending = false;
@@ -427,7 +443,20 @@ bool usb_hid_send_report(usb_hid_t *hid, uint8_t report_id, const void *report, 
     uint8_t index = instance_index(hid);
     uint16_t offset = hid->config.use_report_ids ? 1 : 0;
 
-    if (!endpoint_ready(hid, ep) || len + offset > in_packet_size(hid)) {
+    uint32_t state;
+
+    if (len + offset > in_packet_size(hid)) {
+        return false;
+    }
+
+    /* Check and claim the slot as one step, so that two senders (thread
+     * code on either core, or a callback) cannot both find it free and
+     * write over each other's report. Unlocking orders the copy before the
+     * flag for the interrupt on the other core. */
+    state = usb_lock_enter();
+
+    if (!endpoint_ready(hid, ep)) {
+        usb_lock_exit(state);
         return false;
     }
 
@@ -437,7 +466,10 @@ bool usb_hid_send_report(usb_hid_t *hid, uint8_t report_id, const void *report, 
 
     memcpy(pending_report[index].data + offset, report, len);
     pending_report[index].len = (uint16_t) (len + offset);
+    usb_memory_barrier();
     pending_report[index].pending = true;
+
+    usb_lock_exit(state);
 
     /* in_ready() loads it into the endpoint from the interrupt */
     usb_endpoint_request_service(ep);

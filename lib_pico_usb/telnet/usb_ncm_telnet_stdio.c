@@ -7,8 +7,9 @@
  *
  * Output never waits. A wait for TCP from the main loop could never end,
  * because only the main loop's call to usb_ncm_telnet_poll() sends it.
+ * A flush hands what TCP will take to lwIP and returns.
  *
- * Input is the one place this driver calls lwIP. A blocking read such as
+ * Input runs the full network poll. A blocking read such as
  * getchar() loops on in_chars(), and on the main loop's core nothing else
  * would run usb_ncm_lwip_poll() meanwhile, so the input could never
  * arrive. So in_chars() runs the poll itself, but only in that one
@@ -43,8 +44,13 @@ static void telnet_out_chars(const char *buf, int len) {
     }
 }
 
+/* The SDK flushes after every printf() and puts(). Only the output is sent
+ * here, not a full network poll, and nothing at all from inside lwIP (a
+ * callback that prints): the main loop's poll sends it shortly after. */
 static void telnet_out_flush(void) {
-    poll_network_if_safe();
+    if (usb_ncm_telnet_on_lwip_context() && !usb_ncm_lwip_in_poll()) {
+        usb_ncm_telnet_poll();
+    }
 }
 
 static int telnet_in_chars(char *buf, int len) {
