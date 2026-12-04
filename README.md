@@ -296,6 +296,15 @@ Differences handled:
 * The 12-cycle gap the SIE needs between the two buffer-control writes that
   arm a buffer.
 
+**RP2350 RISC-V cores** (`-DPICO_PLATFORM=rp2350-riscv`): the library and
+examples build warning-free; not yet tested on hardware. The library has
+no architecture-specific code. One difference affects `pico_usb_ncm_ssh`:
+mbedTLS has assembly for its bignum arithmetic on Arm but not on RISC-V,
+where it uses portable C. The key exchange and host key check, which are
+bignum work, are therefore slower than on the Arm cores. Data after the
+handshake (AES, SHA-256) has no assembly on either, so throughput is
+unaffected.
+
 </details>
 
 <details>
