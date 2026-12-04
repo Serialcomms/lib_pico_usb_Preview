@@ -70,12 +70,20 @@ console, prebuilt for the Raspberry Pi Pico and Pico 2 and the Pimoroni
 Tiny 2040 and Tiny 2350. Releases are built
 from source by `.github/workflows/build.yml` when a `v*` tag is pushed.
 
+Every project needs these CMake lines; each example below adds its own.
+
 ```cmake
 set(SKIP_TINYUSB 1)                 # before include(pico_sdk_import.cmake)
 ...
 add_subdirectory(path/to/lib_pico_usb)
-target_link_libraries(my_app pico_stdlib pico_usb_cdc)
 pico_enable_stdio_usb(my_app 0)     # off: that would pull in TinyUSB
+```
+
+<details>
+<summary><b>USB serial port</b></summary>
+
+```cmake
+target_link_libraries(my_app pico_stdlib pico_usb_cdc)
 ```
 
 ```c
@@ -105,7 +113,10 @@ int main(void) {
 }
 ```
 
-### Telnet console instead of a USB serial port
+</details>
+
+<details>
+<summary><b>Telnet console instead of a USB serial port</b></summary>
 
 The device is a USB network adapter only; `printf` and `getchar` go over
 telnet.
@@ -166,6 +177,83 @@ int main(void) {
 Keys go as pressed and are not echoed, as on a serial terminal. Raw TCP for
 `nc`, history replay and the contexts each call is safe from are in
 [USING.md](docs/USING.md), section 11.
+
+</details>
+
+<details>
+<summary><b>SSH client</b></summary>
+
+The device logs in to an SSH server on the host and runs a command.
+
+```cmake
+target_link_libraries(my_app pico_stdlib pico_usb_ssh)
+target_compile_definitions(my_app PRIVATE PICO_USB_NCM_LWIP_ADDRESSING=0)
+pico_enable_stdio_uart(my_app 1)    # output on the UART; USB is the network
+```
+
+```c
+#include <stdio.h>
+#include "pico/stdlib.h"
+#include "pico_usb/usb_device.h"
+#include "pico_usb/usb_ncm_lwip.h"
+#include "pico_usb/usb_ncm_ssh.h"
+
+static usb_ncm_t net;
+
+static const uint8_t host_key_sha256[32] = { 0 };  // the server's fingerprint
+
+int main(void) {
+    static const usb_device_config_t config = {
+        .vendor_id = 0x2E8A, .product_id = 0x000C, .device_version = 0x0100,
+        .manufacturer = "Me", .product = "My device", .max_power_ma = 100,
+    };
+    static const usb_ncm_lwip_config_t lwip_config = {
+        .address = { 192, 168, 137, 2 },    // static: the host is .1
+        .netmask = { 255, 255, 255, 0 },
+    };
+    static const usb_ncm_ssh_config_t ssh_config = {
+        .server_ip = { 192, 168, 137, 1 },
+        .user = "pi",
+        .password = "secret",               // ssh_client reads it from the console
+        .command = "uname -a",              // NULL: interactive shell
+        .host_key_sha256 = host_key_sha256,
+    };
+
+    stdio_init_all();                       // console on the default UART
+    usb_ncm_init(&net, NULL);
+    usb_ncm_lwip_init(&net, &lwip_config);
+    usb_device_init(&config);
+
+    bool started = false;
+    uint8_t buf[128];
+
+    while (true) {
+        usb_ncm_lwip_poll();                // never block this loop
+        usb_ncm_ssh_poll();
+
+        if (!started && usb_ncm_lwip_link_up()) {
+            started = usb_ncm_ssh_connect(&ssh_config);
+        }
+
+        uint32_t n = usb_ncm_ssh_read(buf, sizeof buf);
+        fwrite(buf, 1, n, stdout);
+    }
+}
+```
+
+1. Fetch lwIP and mbedTLS once:
+   `git -C $PICO_SDK_PATH submodule update --init lib/lwip lib/mbedtls`.
+2. Give the host's NCM adapter 192.168.137.1/24.
+3. On the server, OpenSSH with an ECDSA host key and
+   `PasswordAuthentication yes`. Put its fingerprint in `host_key_sha256`:
+   `cut -d' ' -f2 /etc/ssh/ssh_host_ecdsa_key.pub | base64 -d | sha256sum`.
+   Until it is set the server is refused.
+
+Algorithms, host key checking and the state machine are in
+[USING.md](docs/USING.md), section 12; `examples/ssh_client` adds a
+password prompt and a shell mode.
+
+</details>
 
 HID, raw Ethernet frames and lwIP are in [USING.md](docs/USING.md).
 
