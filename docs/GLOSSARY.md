@@ -16,6 +16,7 @@ Abbreviations and terms used across this project's documents.
 | ICMP | Internet Control Message Protocol: ping |
 | IGMP | Internet Group Management Protocol: joins multicast groups; mDNS needs it |
 | IP, IPv4, IPv6 | Internet Protocol, versions 4 and 6 |
+| Keepalive | TCP probes on an idle connection, which detect a peer that has gone away |
 | L2 | Layer 2, the Ethernet frame layer; a bridge joins networks here |
 | LAN | Local area network |
 | lwIP | Lightweight IP: the TCP/IP stack used by the examples |
@@ -25,8 +26,10 @@ Abbreviations and terms used across this project's documents.
 | MTU | Maximum Transmission Unit: largest IP packet per frame (1500 bytes) |
 | NAT | Network Address Translation: the host shares its address with the device |
 | NTP, SNTP | Network Time Protocol, and its Simple subset used by the examples |
+| RFC | Request for Comments: the numbered Internet standards documents |
 | RTT | Round-trip time |
 | TCP | Transmission Control Protocol |
+| TLS | Transport Layer Security: the encryption under HTTPS |
 | UDP | User Datagram Protocol |
 | VLAN | Virtual LAN |
 
@@ -40,6 +43,7 @@ Abbreviations and terms used across this project's documents.
 | CDC-ACM | CDC Abstract Control Model: a USB serial port |
 | CDC-ECM | CDC Ethernet Control Model: the older USB Ethernet class; Windows has no in-box driver for it |
 | CDC-NCM | CDC Network Control Model: USB Ethernet with several frames per transfer |
+| Data toggle | DATA0/DATA1 alternation that lets each side discard a repeated packet; `CLEAR_FEATURE(ENDPOINT_HALT)` resets it |
 | DPRAM | The USB controller's dual-port RAM, holding endpoint buffers |
 | HID | Human Interface Device class |
 | IAD | Interface Association Descriptor: groups interfaces into one function |
@@ -48,7 +52,42 @@ Abbreviations and terms used across this project's documents.
 | NTB | NCM Transfer Block: one USB transfer carrying one or more Ethernet frames |
 | PID, VID | USB product and vendor IDs |
 | SIE | Serial Interface Engine: the USB controller's protocol hardware |
+| SOF | Start of Frame: the host's packet marking each 1 ms frame |
 | VBUS | The 5 V USB supply line |
+
+## Terminal and console
+
+| Term | Meaning |
+|---|---|
+| CR, LF, NUL | Carriage return (0x0D), line feed (0x0A), null (0x00); telnet sends a bare CR as CR NUL (RFC 854) |
+| DTR, DCD, DSR | Serial control lines: Data Terminal Ready (the host has the port open), Data Carrier Detect, Data Set Ready |
+| ECHO, SGA | Telnet options: the side that agrees to ECHO does the echoing (RFC 857), so the device offering it stops the client's local echo; Suppress Go-Ahead lets keys go as typed (RFC 858) |
+| IAC | Interpret As Command: the 0xFF byte that starts a telnet command |
+| `mode character` | Telnet client command (after Ctrl-]) that sends each key as pressed |
+| pty | Pseudo-terminal: the terminal an interactive SSH shell runs on at the server |
+| UART | Universal asynchronous receiver-transmitter: the chip's serial port |
+| WILL, WONT, DO, DONT | Telnet option negotiation verbs (RFC 854, RFC 1143) |
+
+## SSH and cryptography
+
+| Term | Meaning |
+|---|---|
+| AES, AES-CTR | Advanced Encryption Standard; counter mode makes it a stream cipher (`aes128-ctr`) |
+| Bignum | Arbitrary-precision integer arithmetic: most of the work in an elliptic-curve handshake |
+| Curve25519, X25519 | An elliptic curve, and key agreement on it (`curve25519-sha256`, RFC 8731) |
+| CTR-DRBG | Counter-mode deterministic random bit generator: mbedTLS's, seeded from the hardware entropy source |
+| ECDH | Elliptic-curve Diffie-Hellman: key agreement |
+| ECDSA | Elliptic Curve Digital Signature Algorithm; `ecdsa-sha2-nistp256` host keys use P-256 |
+| Fingerprint | SHA-256 of a host key blob; `ssh-keygen -l` shows it in base64 |
+| HMAC | Hash-based message authentication code (`hmac-sha2-256`) |
+| Host key | The server's long-term key, which proves its identity on each connection |
+| mbedTLS | The cryptography and TLS library included in the Pico SDK |
+| P-256, nistp256 | The NIST elliptic curve secp256r1 |
+| Rekeying | A fresh key exchange during a session; not supported by the client |
+| SFTP, SCP | File transfer over SSH; not supported by the client |
+| SHA-256 | Secure Hash Algorithm with a 256-bit output |
+| SSH | Secure Shell, version 2 (RFC 4251 to 4254) |
+| Trust on first use | Accepting a host key unchecked on the first connection; the client never does |
 
 ## Windows
 
@@ -58,6 +97,7 @@ Abbreviations and terms used across this project's documents.
 | ICS | Internet Connection Sharing: Windows' built-in NAT and DHCP server |
 | INF | Driver installation file |
 | NLA | Network Location Awareness: decides whether a network is identified, and its profile |
+| WSL | Windows Subsystem for Linux |
 | `osvc` | Registry value caching whether a device answered the Microsoft OS descriptor request |
 | Code 28 | Device Manager error: no driver installed for the device |
 
@@ -65,12 +105,14 @@ Abbreviations and terms used across this project's documents.
 
 | Term | Meaning |
 |---|---|
-| E10 etc. | RP2350 errata numbers, from the datasheet |
+| E10, E15 etc. | Chip errata numbers, from each datasheet: RP2040-E15, RP2350-E10 |
 | LPOSC | Low-power oscillator |
 | OTP | One-time-programmable memory |
 | POWMAN | RP2350 power manager |
+| RISC-V | The RP2350's alternative CPU cores, built for with `-DPICO_PLATFORM=rp2350-riscv` |
 | RTC | Real-time clock |
 | SDK | The Raspberry Pi Pico C/C++ SDK |
+| Spin lock | Hardware lock shared by both cores; the library holds one, with interrupts masked, around cross-core ring buffer updates |
 | UF2 | The drag-and-drop firmware file format used in BOOTSEL mode |
 | XIP | Execute in place: running code directly from flash |
 | XOSC | Crystal oscillator |
