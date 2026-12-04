@@ -357,7 +357,7 @@ From the host: `telnet rp2350.local`.
 
 ## 12. SSH client
 
-`pico_usb_ssh` connects to an SSH server on the link and runs one command
+`pico_usb_ncm_ssh` connects to an SSH server on the link and runs one command
 or opens a shell. It needs the SDK's mbedTLS:
 `git -C $PICO_SDK_PATH submodule update --init lib/mbedtls`; without it
 the target is not defined and CMake says so.
@@ -404,11 +404,11 @@ while (true) {
   Output still buffered can be read after the close. Call
   `usb_ncm_ssh_connect()` again to reconnect.
 * **Contexts.** Everything calls lwIP: main loop only, `connect` included.
-* **Size.** On top of an lwIP application: 113 KB of flash on RP2040
-  (103 KB on RP2350), mostly mbedTLS in its default configuration, and
-  64 KB of RAM, mostly packet buffers. `PICO_USB_NCM_SSH_RX_BUFFER_SIZE`
-  (4096) sets the receive window.
-* **mbedTLS configuration.** mbedTLS's own default. An application that
-  links `pico_mbedtls` with its own `mbedtls_config.h` gets two
-  configurations: use one or the other.
+* **Size.** On top of an lwIP application: 59 KB of flash on RP2040
+  (55 KB on RP2350) and 56 KB of RAM, almost all packet buffers.
+  `PICO_USB_NCM_SSH_RX_BUFFER_SIZE` (4096) sets the receive window.
+* **mbedTLS configuration.** `lib_pico_usb/ssh/mbedtls_config.h` enables
+  only what the client uses. An application that also uses mbedTLS for
+  something else, with its own `mbedtls_config.h`, must enable everything
+  in that file and put its own directory first on the include path.
 

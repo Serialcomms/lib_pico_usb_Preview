@@ -36,7 +36,7 @@ Ubuntu and macOS hosts. Sections below expand on tap.
 | HTTP server (`ncm_http`) | Windows 10, Ubuntu, macOS (Safari, mDNS) |
 | Throughput (`ncm_iperf`) | Ubuntu: 6.6 Mbit/s in, 7.7 Mbit/s out, 68% and 79% of the full-speed USB ceiling |
 | Telnet and raw TCP console (`pico_usb_ncm_telnet`) | `ncm_http` on hardware |
-| SSH client (`pico_usb_ssh`) | `ssh_client` on RP2040 and RP2350 against OpenSSH |
+| SSH client (`pico_usb_ncm_ssh`) | `ssh_client` on RP2040 and RP2350 against OpenSSH |
 
 Not yet tested: Windows 11, bridged rather than shared host networking,
 and throughput on hosts other than Ubuntu. Everything is also exercised on
@@ -186,7 +186,7 @@ Keys go as pressed and are not echoed, as on a serial terminal. Raw TCP for
 The device logs in to an SSH server on the host and runs a command.
 
 ```cmake
-target_link_libraries(my_app pico_stdlib pico_usb_ssh)
+target_link_libraries(my_app pico_stdlib pico_usb_ncm_ssh)
 target_compile_definitions(my_app PRIVATE PICO_USB_NCM_LWIP_ADDRESSING=0)
 pico_enable_stdio_uart(my_app 1)    # output on the UART; USB is the network
 ```

@@ -36,7 +36,7 @@ add_subdirectory(../../lib_pico_usb lib_pico_usb)
 target_link_libraries(ssh_client
     pico_stdlib
     pico_usb_ncm_lwip
-    pico_usb_ssh
+    pico_usb_ncm_ssh
 )
 
 # Static address (192.168.137.2, set in main.c): no DHCP needed on the host

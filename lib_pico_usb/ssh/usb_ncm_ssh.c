@@ -27,11 +27,8 @@
 #include "lwip/sys.h"
 #include "lwip/tcp.h"
 
-#include "pico/rand.h"
-#include "pico/time.h"
 
 #include "mbedtls/aes.h"
-#include "mbedtls/platform_time.h"
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/ecdh.h"
 #include "mbedtls/ecdsa.h"
@@ -345,23 +342,20 @@ static bool list_first_is(const uint8_t *list, size_t n, const char *name) {
 /* ------------------------------------------------------------------------- */
 
 static bool ensure_drbg(void) {
+    static const char personal[] = "pico_usb_ncm_ssh";
+
     if (!drbg_ready) {
         mbedtls_entropy_init(&entropy);
         mbedtls_ctr_drbg_init(&drbg);
         drbg_ready = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
-                                           (const unsigned char *) "pico_usb_ssh", 12) == 0;
+                                           (const unsigned char *) personal,
+                                           sizeof personal - 1) == 0;
         if (!drbg_ready) {
             mbedtls_ctr_drbg_free(&drbg);
             mbedtls_entropy_free(&entropy);
         }
     }
     return drbg_ready;
-}
-
-/* mbedTLS's clock (MBEDTLS_PLATFORM_MS_TIME_ALT): the Pico's timer, which
- * is all the library asks of it */
-mbedtls_ms_time_t mbedtls_ms_time(void) {
-    return (mbedtls_ms_time_t) to_ms_since_boot(get_absolute_time());
 }
 
 static int rng_adapter(void *p, unsigned char *out, size_t n) {

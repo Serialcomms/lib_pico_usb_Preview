@@ -171,17 +171,17 @@ else
     echo "      git -C $SDK submodule update --init lib/lwip"
 fi
 
-# The SSH client needs lwIP and mbedTLS, another SDK submodule. The
-# definitions are the ones lib_pico_usb/CMakeLists.txt gives pico_usb_ssh.
+# The SSH client needs lwIP and mbedTLS, another SDK submodule, built with
+# lib_pico_usb/ssh/mbedtls_config.h through the SDK's pico_mbedtls_config.h,
+# as lib_pico_usb/CMakeLists.txt sets up pico_usb_ncm_ssh.
 MBEDTLS="$SDK/lib/mbedtls"
 SSH_SOURCES=""
 SSH_FLAGS=""
 
 if [ -n "$LWIP_SOURCES" ] && [ -f "$MBEDTLS/include/mbedtls/mbedtls_config.h" ]; then
     SSH_SOURCES="$LIB/ssh"
-    SSH_FLAGS="-isystem $MBEDTLS/include -isystem $MBEDTLS/include/mbedtls -I$LIB/ssh"
-    SSH_FLAGS="$SSH_FLAGS -DMBEDTLS_NO_PLATFORM_ENTROPY -DMBEDTLS_ENTROPY_HARDWARE_ALT"
-    SSH_FLAGS="$SSH_FLAGS -DMBEDTLS_PLATFORM_MS_TIME_ALT -DMBEDTLS_TIMING_ALT"
+    SSH_FLAGS="-isystem $MBEDTLS/include -I$LIB/ssh"
+    SSH_FLAGS="$SSH_FLAGS -DMBEDTLS_CONFIG_FILE=\"pico_mbedtls_config.h\""
 else
     echo "note: lwIP or $MBEDTLS is missing, so the SSH client is skipped."
     echo "      git -C $SDK submodule update --init lib/mbedtls"
