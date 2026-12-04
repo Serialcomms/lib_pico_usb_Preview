@@ -21,6 +21,7 @@ Contents:
 4. [ncm_ntp](#4-ncm_ntp)
 5. [ncm_http](#5-ncm_http)
 6. [ncm_iperf](#6-ncm_iperf)
+7. [ssh_client](#7-ssh_client)
 
 ---
 
@@ -131,3 +132,26 @@ Software levers are exhausted; the rest is USB frame timing and host
 scheduling. Hosts other than Ubuntu are untested.
 
 Example: `cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1`.
+
+## 7. ssh_client
+
+Connects to an SSH server on the host and prints the output of
+`seq 1 5000; echo END-OF-OUTPUT`, or with `-DSSH_SHELL=ON` opens a shell
+and forwards console keys to it. The console is UART1 (GP4 TX, GP5 RX),
+so USB carries only the network link. The password is typed on the
+console at boot, without echo; it is not in the firmware.
+
+* **Addressing.** Static: the device is 192.168.137.2, the host
+  192.168.137.1, set by hand on the host's NCM adapter. No DHCP or ICS.
+* **Before building.** Set `SSH_USER` and `ssh_host_key_sha256` in
+  `main.c`. The fingerprint is all zeros until then, so the server is
+  refused. [USING.md](USING.md#12-ssh-client) has the command that prints
+  it.
+* **Server.** OpenSSH with an ECDSA host key and password logins, listening
+  on 192.168.137.1:22. Under WSL that means a port forward from the
+  Windows address to WSL and a firewall rule for it.
+* **One connection per boot.** After a close or failure, reset the board.
+
+Tested on RP2040 and RP2350 against OpenSSH: exec, a 5000-line command,
+wrong password refused, and an interactive shell.
+

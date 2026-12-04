@@ -62,8 +62,8 @@ as the host.
   truncation; finite connection slots returned when a client vanishes.
 
 Not covered, since the simulator has no TCP peer: `ncm_http`'s lwIP
-callbacks in `main.c` and the telnet TCP side (`usb_ncm_telnet.c`); both are
-covered on hardware. Also not covered: the RP2040-E15 workaround (the
+callbacks in `main.c`, the telnet TCP side (`usb_ncm_telnet.c`) and the
+SSH client (`usb_ncm_ssh.c`); all three are covered on hardware. Also not covered: the RP2040-E15 workaround (the
 harness builds without `PICO_RP2040`) and the double-buffered OUT resync
 (the simulated controller always fills buffers in turn). On hardware,
 `out_buffer_resyncs` in `usb_device_get_stats()` should stay 0.

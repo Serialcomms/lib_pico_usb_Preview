@@ -36,6 +36,7 @@ Ubuntu and macOS hosts. Sections below expand on tap.
 | HTTP server (`ncm_http`) | Windows 10, Ubuntu, macOS (Safari, mDNS) |
 | Throughput (`ncm_iperf`) | Ubuntu: 6.6 Mbit/s in, 7.7 Mbit/s out, 68% and 79% of the full-speed USB ceiling |
 | Telnet and raw TCP console (`pico_usb_ncm_telnet`) | `ncm_http` on hardware |
+| SSH client (`pico_usb_ssh`) | `ssh_client` on RP2040 and RP2350 against OpenSSH |
 
 Not yet tested: Windows 11, bridged rather than shared host networking,
 and throughput on hosts other than Ubuntu. Everything is also exercised on
@@ -50,7 +51,7 @@ warning-free for both chips.
 | Document | Contents |
 |---|---|
 | [USING.md](docs/USING.md) | Adding the library, class APIs, lwIP, configuration options, interrupts and cores |
-| [EXAMPLES.md](docs/EXAMPLES.md) | The six examples, `ncm_http` options, throughput results |
+| [EXAMPLES.md](docs/EXAMPLES.md) | The seven examples, `ncm_http` options, throughput results |
 | [HOST_SETUP.md](docs/HOST_SETUP.md) | Giving the device the host's network: [Windows](docs/HOST_WINDOWS.md), [Linux](docs/HOST_LINUX.md), [macOS](docs/HOST_MACOS.md) |
 | [HOST_SERVER_ACCESS.md](docs/HOST_SERVER_ACCESS.md) | Reaching a server on the device |
 | [TESTING.md](docs/TESTING.md) | Syntax check and host test suite |
@@ -183,7 +184,8 @@ lib_pico_usb/
   multicore/            usb_device_init_on_core1()
   lwip/                 lwIP netif glue, DHCP client, lwipopts.h
   telnet/               stdio over TCP: telnet or raw
-examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf
+  ssh/                  SSH-2 client (mbedTLS)
+examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf, ssh_client
 test/                   syntax_check.sh and the host test suite
 docs/                   see Documentation above
 ```

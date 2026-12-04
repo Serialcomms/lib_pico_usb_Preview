@@ -16,6 +16,7 @@ Contents:
 9. [Rebooting](#9-rebooting)
 10. [Starting up without timing assumptions](#10-starting-up-without-timing-assumptions)
 11. [Console over the network](#11-console-over-the-network)
+12. [SSH client](#12-ssh-client)
 
 ---
 
@@ -353,3 +354,61 @@ From the host: `telnet rp2350.local`.
 * **No console before a lease.** Debug the network itself over UART.
 
 `ncm_http` builds with it: `-DHTTP_CONSOLE=telnet`, or `=tcp` for raw.
+
+## 12. SSH client
+
+`pico_usb_ssh` connects to an SSH server on the link and runs one command
+or opens a shell. It needs the SDK's mbedTLS:
+`git -C $PICO_SDK_PATH submodule update --init lib/mbedtls`; without it
+the target is not defined and CMake says so.
+
+```c
+#include "pico_usb/usb_ncm_ssh.h"
+
+static const uint8_t host_key_sha256[32] = { ... };
+
+usb_ncm_ssh_config_t ssh = {
+    .server_ip = { 192, 168, 137, 1 },
+    .user = "pi",
+    .password = password,              // used in place, not copied
+    .command = "uname -a",             // NULL: shell with an 80x24 pty
+    .host_key_sha256 = host_key_sha256,
+};
+usb_ncm_ssh_connect(&ssh);
+
+while (true) {
+    usb_ncm_lwip_poll();
+    usb_ncm_ssh_poll();
+    n = usb_ncm_ssh_read(buf, sizeof buf);   // stdout and stderr together
+    ...
+}
+```
+
+* **Algorithms.** curve25519-sha256, ecdsa-sha2-nistp256 host keys,
+  aes128-ctr, hmac-sha2-256, password authentication. Nothing else is
+  offered. OpenSSH accepts all of them by default; the server needs an
+  ECDSA host key and `PasswordAuthentication yes`.
+* **Host key.** Pinned by its SHA-256 (`host_key_sha256`) or decided by
+  `verify_host_key`. With neither the connection is refused: there is no
+  trust on first use. The server's signature over the exchange is checked
+  as well. The hex fingerprint, on the server:
+  `cut -d' ' -f2 /etc/ssh/ssh_host_ecdsa_key.pub | base64 -d | sha256sum`.
+* **One connection, one channel.** No rekeying: a server that starts a
+  re-exchange ends the connection with an error (OpenSSH does so only
+  after many gigabytes with this cipher). No public-key authentication,
+  forwarding, SFTP or SCP.
+* **State.** `usb_ncm_ssh_state()` moves through connecting, handshake,
+  authenticating, opening and open, and ends `CLOSED` or `FAILED`;
+  `usb_ncm_ssh_error()` says why, with the mbedTLS code where there is
+  one. `usb_ncm_ssh_exit_status()` gives the command's exit status.
+  Output still buffered can be read after the close. Call
+  `usb_ncm_ssh_connect()` again to reconnect.
+* **Contexts.** Everything calls lwIP: main loop only, `connect` included.
+* **Size.** On top of an lwIP application: 113 KB of flash on RP2040
+  (103 KB on RP2350), mostly mbedTLS in its default configuration, and
+  64 KB of RAM, mostly packet buffers. `PICO_USB_NCM_SSH_RX_BUFFER_SIZE`
+  (4096) sets the receive window.
+* **mbedTLS configuration.** mbedTLS's own default. An application that
+  links `pico_mbedtls` with its own `mbedtls_config.h` gets two
+  configurations: use one or the other.
+

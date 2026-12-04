@@ -53,6 +53,8 @@ int printf(const char *, ...) __attribute__((format(printf, 1, 2)));
 int puts(const char *); int putchar(int); int getchar(void); int vprintf(const char *, va_list);
 int snprintf(char *, size_t, const char *, ...);
 int vsnprintf(char *, size_t, const char *, va_list);
+extern FILE *stdout;
+int fflush(FILE *); size_t fwrite(const void *, size_t, size_t, FILE *);
 EOF
 cat > "$SCRATCH/libc/stdlib.h" <<'EOF'
 #pragma once
@@ -169,6 +171,22 @@ else
     echo "      git -C $SDK submodule update --init lib/lwip"
 fi
 
+# The SSH client needs lwIP and mbedTLS, another SDK submodule. The
+# definitions are the ones lib_pico_usb/CMakeLists.txt gives pico_usb_ssh.
+MBEDTLS="$SDK/lib/mbedtls"
+SSH_SOURCES=""
+SSH_FLAGS=""
+
+if [ -n "$LWIP_SOURCES" ] && [ -f "$MBEDTLS/include/mbedtls/mbedtls_config.h" ]; then
+    SSH_SOURCES="$LIB/ssh"
+    SSH_FLAGS="-isystem $MBEDTLS/include -isystem $MBEDTLS/include/mbedtls -I$LIB/ssh"
+    SSH_FLAGS="$SSH_FLAGS -DMBEDTLS_NO_PLATFORM_ENTROPY -DMBEDTLS_ENTROPY_HARDWARE_ALT"
+    SSH_FLAGS="$SSH_FLAGS -DMBEDTLS_PLATFORM_MS_TIME_ALT -DMBEDTLS_TIMING_ALT"
+else
+    echo "note: lwIP or $MBEDTLS is missing, so the SSH client is skipped."
+    echo "      git -C $SDK submodule update --init lib/mbedtls"
+fi
+
 common_includes() {
     chip=$1
     printf -- "-I%s " "$SCRATCH" "$SCRATCH/libc" "$SDK/src/boards/include" "$LIB/include" "$LIB/core"
@@ -196,6 +214,17 @@ check_chip() {
                 -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wconversion \
                 -Wno-unused-parameter -Wno-sign-conversion \
                 -DPICO_ON_DEVICE=1 -DLIB_PICO_STDIO=1 -DPICO_32BIT=1 $defines \
+                $(common_includes "$chip") "$src"; then
+            failed=1
+        fi
+    done
+
+    for src in ${SSH_SOURCES:+"$SSH_SOURCES"/*.c}; do
+        [ -f "$src" ] || continue
+        if ! clang --target="$target" -mcpu="$cpu" -mthumb -ffreestanding -std=gnu11 -fsyntax-only \
+                -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wconversion \
+                -Wno-unused-parameter -Wno-sign-conversion \
+                -DPICO_ON_DEVICE=1 -DLIB_PICO_STDIO=1 -DPICO_32BIT=1 $defines $SSH_FLAGS \
                 $(common_includes "$chip") "$src"; then
             failed=1
         fi
@@ -250,6 +279,12 @@ check_chip() {
             # in iperf_lwipopts.h are what gets checked rather than values
             # supplied here - the same reasoning as HTTP_WRITE_CHUNK_MAX
             # above.
+            # ssh_client uses static addressing, which changes the lwIP
+            # configuration structure it fills in
+            */ssh_client/*.c)
+                [ -n "$SSH_SOURCES" ] || continue
+                example_defines="-DPICO_USB_NCM_LWIP_ADDRESSING=0"
+                ;;
             */ncm_iperf/*.c)
                 [ -n "$LWIP_INCLUDES" ] || continue
                 example_defines="-DPICO_USB_NCM_LWIP_ADDRESSING=2"

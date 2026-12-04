@@ -187,6 +187,68 @@ if (NOT TARGET pico_usb_core)
             pico_sync
         )
 
+        # ---- SSH-2 client on the lwIP stack ----
+        #
+        #   target_link_libraries(my_app pico_usb_ssh)
+        #
+        # Crypto is mbedTLS from the Pico SDK (git -C $PICO_SDK_PATH
+        # submodule update --init lib/mbedtls). Only its crypto part is
+        # linked, plus the SDK's entropy hook; the RNG behind it is
+        # pico_rand. With no mbedTLS in the SDK this target is not defined
+        # and the message below says so.
+        #
+        # mbedTLS is built with its own default configuration. An
+        # application that also links pico_mbedtls with its own
+        # mbedtls_config.h gets two configurations: use one or the other.
+        if (TARGET pico_mbedtls)
+
+            add_library(pico_usb_ssh INTERFACE)
+
+            target_sources(pico_usb_ssh INTERFACE
+                ${CMAKE_CURRENT_LIST_DIR}/ssh/usb_ncm_ssh.c
+            )
+
+            # Only the crypto part of mbedTLS. pico_mbedtls would also build
+            # X.509, TLS and the sockets module, none of which work bare-metal.
+            target_link_libraries(pico_usb_ssh INTERFACE
+                pico_usb_ncm_lwip
+                pico_mbedtls_crypto
+                pico_mbedtls_headers
+                pico_rand
+                pico_time
+            )
+
+            # The Pico's entropy hook (mbedtls_hardware_poll), which pico_mbedtls
+            # would otherwise bring in
+            target_sources(pico_usb_ssh INTERFACE
+                ${PICO_SDK_PATH}/src/rp2_common/pico_mbedtls/pico_mbedtls.c
+            )
+
+            # The SDK's mbedTLS has no platform entropy on the Pico; its
+            # entropy comes from pico_mbedtls.c's mbedtls_hardware_poll()
+            target_compile_definitions(pico_usb_ssh INTERFACE
+                MBEDTLS_NO_PLATFORM_ENTROPY
+                MBEDTLS_ENTROPY_HARDWARE_ALT
+                MBEDTLS_PLATFORM_MS_TIME_ALT    # mbedtls_ms_time() is in ssh/usb_ncm_ssh.c
+                MBEDTLS_TIMING_ALT              # timing.c needs a Unix/Windows clock; not used here
+            )
+
+            # mbedtls_config.h, which the SDK's pico_mbedtls_config.h includes
+            # by its bare name, sits in include/mbedtls/ and is not on the
+            # path that pico_mbedtls_headers adds
+            target_include_directories(pico_usb_ssh SYSTEM INTERFACE
+                ${PICO_MBEDTLS_PATH}/include/mbedtls
+                ${CMAKE_CURRENT_LIST_DIR}/ssh        # timing_alt.h
+            )
+
+        else()
+
+            message(STATUS
+                "lib_pico_usb: pico_usb_ssh not available - the Pico SDK's mbedTLS "
+                "(pico_mbedtls) is not present.")
+
+        endif()
+
     else()
 
         message(STATUS
