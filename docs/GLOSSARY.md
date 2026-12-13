@@ -77,15 +77,19 @@ Abbreviations and terms used across this project's documents.
 | Curve25519, X25519 | An elliptic curve, and key agreement on it (`curve25519-sha256`, RFC 8731) |
 | CTR-DRBG | Counter-mode deterministic random bit generator: mbedTLS's, seeded from the hardware entropy source |
 | ECDH | Elliptic-curve Diffie-Hellman: key agreement |
+| Exchange hash | H in RFC 4253: the hash over both sides' identification, KEXINITs, keys and shared secret, which the host key signs |
 | ECDSA | Elliptic Curve Digital Signature Algorithm; `ecdsa-sha2-nistp256` host keys use P-256 |
 | Fingerprint | SHA-256 of a host key blob; `ssh-keygen -l` shows it in base64 |
 | HMAC | Hash-based message authentication code (`hmac-sha2-256`) |
 | Host key | The server's long-term key, which proves its identity on each connection |
+| Login grace time | How long a connection may take to log in before the server drops it |
 | mbedTLS | The cryptography and TLS library included in the Pico SDK |
 | P-256, nistp256 | The NIST elliptic curve secp256r1 |
-| Rekeying | A fresh key exchange during a session; not supported by the client |
-| SFTP, SCP | File transfer over SSH; not supported by the client |
+| Pty | Pseudo-terminal: what an SSH client asks for to run an interactive session |
+| Rekeying | A fresh key exchange during a session; not supported by the client or the server |
+| SFTP, SCP | File transfer over SSH; not supported by the client or the server |
 | SHA-256 | Secure Hash Algorithm with a 256-bit output |
+| Strict KEX | OpenSSH extension that resets sequence numbers at each key exchange and allows only key-exchange messages during the first: the counter to the Terrapin attack |
 | SSH | Secure Shell, version 2 (RFC 4251 to 4254) |
 | Trust on first use | Accepting a host key unchecked on the first connection; the client never does |
 

@@ -24,9 +24,10 @@
  * interrupt can move to core 1 (USB_IRQ_CORE=1). The one state read from two
  * contexts is the always-on timer; see clock_read().
  *
- * CONSOLE. A USB serial port by default, or telnet / raw TCP on port 23
- * (HTTP_CONSOLE=telnet or tcp), in which case the device has no serial
- * port.
+ * CONSOLE. A USB serial port by default, telnet / raw TCP on port 23
+ * (HTTP_CONSOLE=telnet or tcp), or SSH on port 22 (HTTP_CONSOLE=ssh, with
+ * SSH_USER and SSH_PASSWORD). With any but the default the device has no
+ * serial port.
  *
  * BUILD OPTIONS
  *
@@ -38,7 +39,8 @@
  *   -DHTTP_WRITE_CHUNK_MAX=1460             see pump_response()
  *   -DHTTP_TEMPERATURE=0                    leave out the chip sensor
  *   -DHTTP_MDNS_NAME=rp2350                 mDNS name; empty for none
- *   -DHTTP_CONSOLE=usb|telnet|tcp           console
+ *   -DHTTP_CONSOLE=usb|telnet|tcp|ssh       console
+ *   -DSSH_USER=pico -DSSH_PASSWORD=...      ssh login
  *   -DUSB_CONNECT_DELAY_MS=0                delay before connecting
  *   -DDEVICE_VERSION=0x0101                 new identity for Windows' cache
  *   -DUSB_IRQ_CORE=1                        USB interrupt on core 1
@@ -67,6 +69,11 @@
 #ifndef HTTP_CONSOLE_RAW
 #define HTTP_CONSOLE_RAW        0
 #endif
+
+/* 1: the console is an SSH session (HTTP_CONSOLE=ssh in CMake) */
+#ifndef HTTP_CONSOLE_SSH
+#define HTTP_CONSOLE_SSH        0
+#endif
 #include "pico/unique_id.h"
 #include "pico/version.h"
 #include "pico/aon_timer.h"
@@ -87,6 +94,8 @@
 #include "pico_usb/usb_ncm_lwip.h"
 #if HTTP_CONSOLE_TELNET
 #include "pico_usb/usb_ncm_telnet.h"
+#elif HTTP_CONSOLE_SSH
+#include "pico_usb/usb_ncm_sshd.h"
 #else
 #include "pico_usb/usb_cdc.h"
 #endif
@@ -258,6 +267,76 @@ static void console_print_counters(void) {
            stats->tx_dropped == 0 ? "ok" : "raise PICO_USB_NCM_TELNET_TX_BUFFER_SIZE",
            (unsigned long) stats->tx_overwritten);
     printf("telnet write retries  %lu\n", (unsigned long) stats->write_errors);
+}
+
+#elif HTTP_CONSOLE_SSH
+
+static bool console_listener_open;
+static uint32_t console_sessions_seen;
+
+/* Nothing to register on USB: the console rides on the network interface */
+static void console_register(void) {
+}
+
+/* After usb_ncm_lwip_init(), and before usb_device_init(): the first start
+ * creates the host key and writes it to flash */
+static void console_start(void) {
+    static const uint8_t password_sha256[32] = { HTTP_SSH_PASSWORD_SHA256 };
+    static const usb_ncm_sshd_config_t sshd_config = {
+        .user = HTTP_SSH_USER,
+        .password_sha256 = password_sha256,
+    };
+
+    console_listener_open = usb_ncm_sshd_init(&sshd_config);
+    usb_ncm_sshd_stdio_init();
+}
+
+static void console_poll(void) {
+    usb_ncm_sshd_poll();
+}
+
+static bool console_ready(void) {
+    return usb_ncm_sshd_connected();
+}
+
+static int console_read_char(void) {
+    return usb_ncm_sshd_read_char();
+}
+
+/* True once for each login, so every session opens with the banner */
+static bool console_new_session(void) {
+    uint32_t sessions = usb_ncm_sshd_get_stats()->sessions;
+
+    if (sessions == console_sessions_seen) {
+        return false;
+    }
+
+    console_sessions_seen = sessions;
+    return true;
+}
+
+static void console_describe(void) {
+    char fingerprint[USB_NCM_SSHD_FINGERPRINT_SIZE];
+
+    usb_ncm_sshd_host_key_fingerprint(fingerprint);
+    printf("console       ssh %s@ on port %u%s\n", HTTP_SSH_USER, (unsigned) PICO_USB_NCM_SSHD_PORT,
+           console_listener_open ? "" : " - host key or listener FAILED");
+    printf("host key      ECDSA %s\n", fingerprint);
+}
+
+static void console_print_counters(void) {
+    const usb_ncm_sshd_stats_t *stats = usb_ncm_sshd_get_stats();
+
+    printf("ssh connections       %lu (%lu refused while busy)\n",
+           (unsigned long) stats->connections, (unsigned long) stats->refused);
+    printf("ssh logins            %lu, %lu wrong passwords, %lu protocol errors\n",
+           (unsigned long) stats->sessions, (unsigned long) stats->auth_failures,
+           (unsigned long) stats->protocol_errors);
+    printf("ssh key exchange      %lu ms\n", (unsigned long) stats->handshake_ms);
+    printf("ssh bytes             %lu out, %lu in\n",
+           (unsigned long) stats->bytes_sent, (unsigned long) stats->bytes_received);
+    printf("ssh output lost       %lu while connected, %lu from history\n",
+           (unsigned long) stats->tx_dropped, (unsigned long) stats->tx_overwritten);
 }
 
 #else

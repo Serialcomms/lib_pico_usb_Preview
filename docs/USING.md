@@ -17,6 +17,7 @@ Contents:
 10. [Starting up without timing assumptions](#10-starting-up-without-timing-assumptions)
 11. [Console over the network](#11-console-over-the-network)
 12. [SSH client](#12-ssh-client)
+13. [SSH console server](#13-ssh-console-server)
 
 ---
 
@@ -206,6 +207,13 @@ target_compile_definitions(my_app PRIVATE
 | `PICO_USB_NCM_TELNET_PORT` | 23 | Network console's TCP port |
 | `PICO_USB_NCM_TELNET_TX_BUFFER_SIZE` | 4096 | Console output buffer; also the history replayed on connect |
 | `PICO_USB_NCM_TELNET_RX_BUFFER_SIZE` | 256 | Console input buffer |
+| `PICO_USB_NCM_SSHD_PORT` | 22 | SSH console's TCP port |
+| `PICO_USB_NCM_SSHD_TX_BUFFER_SIZE` | 4096 | SSH console output buffer; also the history replayed after login |
+| `PICO_USB_NCM_SSHD_RX_BUFFER_SIZE` | 256 | SSH console input buffer, and the channel window offered |
+| `PICO_USB_NCM_SSHD_MAX_PACKET` | 4096 | Largest SSH packet accepted; bounds the input buffer |
+| `PICO_USB_NCM_SSHD_LOGIN_GRACE_MS` | 30000 | Time from connecting to login |
+| `PICO_USB_NCM_SSHD_MAX_AUTH_TRIES` | 3 | Wrong passwords per connection |
+| `PICO_USB_NCM_SSHD_AUTH_DELAY_MS` | 1000 | Delay before each wrong password is answered |
 | `PICO_USB_REBOOT_DISCONNECT_MS` | 600 | How long `usb_device_reboot()` stays disconnected before rebooting |
 | `PICO_USB_MAX_CLASS_INSTANCES` | 4 | Class instances per device |
 | `PICO_USB_IRQ_PRIORITY` | SDK default | USB interrupt priority |
@@ -412,3 +420,79 @@ while (true) {
   something else, with its own `mbedtls_config.h`, must enable everything
   in that file and put its own directory first on the include path.
 
+## 13. SSH console server
+
+`pico_usb_ncm_sshd` is the telnet console's encrypted, password-protected
+alternative: the host runs `ssh pico@rp2350.local` and gets `printf` and
+`getchar`. Needs the SDK's mbedTLS, as the client does.
+
+```c
+#include "pico_usb/usb_ncm_sshd.h"
+
+static const uint8_t password_sha256[32] = { ... };   // printf %s pw | sha256sum
+
+usb_ncm_init(&net, NULL);
+usb_ncm_lwip_init(&net, &lwip_config);
+
+usb_ncm_sshd_config_t sshd = {
+    .user = "pico",
+    .password_sha256 = password_sha256,  // used in place, not copied
+};
+usb_ncm_sshd_init(&sshd);               // before usb_device_init() and core 1
+usb_ncm_sshd_stdio_init();              // optional: bind stdio
+usb_device_init(&config);
+
+while (true) {
+    usb_ncm_lwip_poll();
+    usb_ncm_sshd_poll();
+    ...
+}
+```
+
+* **Algorithms.** curve25519-sha256 (also under its `@libssh.org` name),
+  ecdsa-sha2-nistp256 host key, aes128-ctr, hmac-sha2-256, password
+  authentication. All are in the defaults of OpenSSH and PuTTY. Strict KEX
+  (`kex-strict-s-v00@openssh.com`) is offered and used when the client asks.
+* **Host key.** Created on the first start and kept in one flash sector,
+  so it survives reboots and UF2 updates. The sector is one below the
+  SDK's default Bluetooth storage, which keeps it clear of the RP2350-E10
+  sector on A2 silicon and of a `pico_w` application's BTstack bank;
+  `PICO_USB_NCM_SSHD_KEY_OFFSET` moves it. `usb_ncm_sshd_init()` refuses a
+  sector that overlaps the program. Erasing the sector makes a new key.
+* **Before USB and core 1.** Creating the key writes flash. The USB
+  interrupt runs from flash, so `usb_ncm_sshd_init()` comes before
+  `usb_device_init()`, and before `multicore_launch_core1()` unless core 1
+  is set up for `flash_safe_execute()`.
+* **Fingerprint.** `usb_ncm_sshd_host_key_fingerprint()` gives it in
+  OpenSSH's form (`SHA256:...`), to compare with what the client shows on
+  first connection. Anyone with physical access can read the key from
+  flash.
+* **Logins.** One connection at a time; another is refused while it lasts,
+  so an unauthenticated client cannot end a session. Login within
+  `PICO_USB_NCM_SSHD_LOGIN_GRACE_MS` (30 s), at most
+  `PICO_USB_NCM_SSHD_MAX_AUTH_TRIES` (3) wrong passwords, each answered
+  after `PICO_USB_NCM_SSHD_AUTH_DELAY_MS` (1 s). The password is compared
+  as its SHA-256, in constant time.
+* **Session.** One channel, a shell, with or without a pty. exec,
+  subsystems (`sftp`), port and agent forwarding are refused. Bytes pass
+  unchanged; stdio adds CR before LF as for every console. Output before
+  login is kept and replayed after it (`no_replay` turns that off). No
+  rekeying: a client that starts one is disconnected (OpenSSH does so only
+  after gigabytes with this cipher).
+* **Stack.** The handshake's elliptic-curve arithmetic runs on the
+  caller's stack: about 1.7 KB below `usb_ncm_sshd_poll()` on Cortex-M0+.
+  Raise the SDK's 2 KB default: `PICO_STACK_SIZE=0x1000`, which still fits
+  SCRATCH_Y.
+* **Timing.** The two elliptic-curve operations of a handshake block the
+  main loop while they run; `handshake_ms` in `usb_ncm_sshd_get_stats()`
+  gives the last one.
+* **Contexts.** As the telnet console: init and poll in the main loop,
+  write and read from anywhere.
+* **Size.** In `ncm_http`, in place of the telnet console: 53 KB more
+  flash on RP2350 and 57 KB on RP2040, most of it mbedTLS, and 9 to
+  10 KB more RAM: one 4 KB input and one 2 KB output buffer, besides the
+  console rings. Linked together with the client, mbedTLS is counted once.
+
+`ncm_http` builds with it: `-DHTTP_CONSOLE=ssh -DSSH_PASSWORD=...`
+(`-DSSH_USER`, default `pico`). Only the password's SHA-256 goes into the
+firmware, and the stack is raised to 4 KB.

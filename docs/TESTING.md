@@ -1,10 +1,11 @@
 # Testing
 
-Two checks run without a board, from the repository root:
+Three checks run without a board, from the repository root:
 
 ```sh
 test/syntax_check.sh ~/pico-sdk     # clang, Cortex-M0+ and Cortex-M33, -Wall -Wextra
 test/host/run.sh ~/pico-sdk         # PC build with a simulated controller
+sudo test/sshd/run.sh ~/pico-sdk    # the SSH server against real SSH clients
 ```
 
 Both include the lwIP layer when the SDK's lwIP submodule is fetched, and
@@ -63,7 +64,8 @@ as the host.
 
 Not covered, since the simulator has no TCP peer: `ncm_http`'s lwIP
 callbacks in `main.c`, the telnet TCP side (`usb_ncm_telnet.c`) and the
-SSH client (`usb_ncm_ssh.c`); all three are covered on hardware. Also not covered: the RP2040-E15 workaround (the
+SSH client (`usb_ncm_ssh.c`); all three are covered on hardware. The SSH
+server has its own test, below. Also not covered: the RP2040-E15 workaround (the
 harness builds without `PICO_RP2040`) and the double-buffered OUT resync
 (the simulated controller always fills buffers in turn). On hardware,
 `out_buffer_resyncs` in `usb_device_get_stats()` should stay 0.
@@ -75,3 +77,27 @@ Every HTTP server test has been seen to fail: faults were introduced into
 `http_server.c` one at a time and the suite run against each. That found
 three tests that passed against broken code and one that crashed the suite.
 A test never seen to fail is not evidence.
+
+## SSH server against real clients
+
+`test/sshd/run.sh` builds the server's sources, lwIP and mbedTLS for the
+PC, with the library's own `lwipopts.h` and `mbedtls_config.h`, and runs
+them on a Linux TAP interface (192.168.77.2) in place of the USB link; a
+file stands in for the key's flash sector. OpenSSH's `ssh`, and PuTTY's
+`plink` when installed, then log in for real. Needs root (the TAP
+interface), `expect` and `sshpass`.
+
+It checks: the host key created on first start and the same key loaded
+after a restart, with `StrictHostKeyChecking=yes`; the fingerprint the
+client records against the server's own; password login and echo; 400
+lines of output through the 4 KB ring and the client's window; 3000 bytes
+of input through the 256-byte window; the `@libssh.org` key exchange name
+and strict KEX; three wrong passwords disconnecting, each delayed; a
+second connection refused while one is open; a silent client dropped at
+the login grace time; no protocol errors; AddressSanitizer and UBSan clean.
+The run uses shorter limits than the defaults (5 s grace, 0.5 s per
+failure).
+
+Not covered there: the flash storage (`sshd_storage_flash.c`), the stdio
+binding, the console lock between cores, and the time the elliptic-curve
+operations take on the chips.

@@ -80,12 +80,16 @@ target_link_libraries(ncm_http
 #   usb      a USB serial port beside the network interface (the default)
 #   telnet   telnet on port 23, keys sent as pressed: telnet rp2350.local
 #   tcp      raw TCP on port 23, no negotiation: nc rp2350.local 23
+#   ssh      SSH on port 22, password login: ssh pico@rp2350.local
 #
 #   cmake -DHTTP_CONSOLE=telnet ...
+#   cmake -DHTTP_CONSOLE=ssh -DSSH_PASSWORD=... [-DSSH_USER=pico] ...
 #
-# With telnet or tcp the device is a plain network adapter, with no serial
-# port.
-set(HTTP_CONSOLE "usb" CACHE STRING "Console: usb, telnet or tcp")
+# With telnet, tcp or ssh the device is a plain network adapter, with no
+# serial port. ssh needs the SDK's mbedTLS (lib/mbedtls submodule).
+set(HTTP_CONSOLE "usb" CACHE STRING "Console: usb, telnet, tcp or ssh")
+set(SSH_USER "pico" CACHE STRING "HTTP_CONSOLE=ssh: login name")
+set(SSH_PASSWORD "" CACHE STRING "HTTP_CONSOLE=ssh: password; only its SHA-256 is built in")
 
 if (HTTP_CONSOLE STREQUAL "telnet" OR HTTP_CONSOLE STREQUAL "tcp")
     target_link_libraries(ncm_http pico_usb_ncm_telnet)
@@ -93,11 +97,36 @@ if (HTTP_CONSOLE STREQUAL "telnet" OR HTTP_CONSOLE STREQUAL "tcp")
     if (HTTP_CONSOLE STREQUAL "tcp")
         target_compile_definitions(ncm_http PRIVATE HTTP_CONSOLE_RAW=1)
     endif()
+elseif (HTTP_CONSOLE STREQUAL "ssh")
+    if (NOT TARGET pico_usb_ncm_sshd)
+        message(FATAL_ERROR "HTTP_CONSOLE=ssh needs the SDK's mbedTLS: "
+                            "git -C $PICO_SDK_PATH submodule update --init lib/mbedtls")
+    endif()
+    if (SSH_PASSWORD STREQUAL "")
+        message(FATAL_ERROR "HTTP_CONSOLE=ssh needs -DSSH_PASSWORD=...; there is no default password")
+    endif()
+
+    # The password as SHA-256 bytes, 0xab,0xcd,... for an array initialiser
+    string(SHA256 SSH_PASSWORD_HASH "${SSH_PASSWORD}")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," SSH_PASSWORD_BYTES "${SSH_PASSWORD_HASH}")
+
+    target_link_libraries(ncm_http pico_usb_ncm_sshd)
+
+    # The key exchange's elliptic-curve arithmetic needs more than the
+    # default 2 KB of main stack (usb_ncm_sshd.h, STACK). 4 KB is all of
+    # SCRATCH_Y on both chips.
+    target_compile_definitions(ncm_http PRIVATE
+        PICO_STACK_SIZE=0x1000
+        HTTP_CONSOLE_SSH=1
+        HTTP_CONSOLE_TELNET=0
+        HTTP_SSH_USER="${SSH_USER}"
+        HTTP_SSH_PASSWORD_SHA256=${SSH_PASSWORD_BYTES}
+    )
 elseif (HTTP_CONSOLE STREQUAL "usb")
     target_link_libraries(ncm_http pico_usb_cdc)
     target_compile_definitions(ncm_http PRIVATE HTTP_CONSOLE_TELNET=0)
 else()
-    message(FATAL_ERROR "HTTP_CONSOLE must be usb, telnet or tcp, not '${HTTP_CONSOLE}'")
+    message(FATAL_ERROR "HTTP_CONSOLE must be usb, telnet, tcp or ssh, not '${HTTP_CONSOLE}'")
 endif()
 
 message(STATUS "ncm_http: console ${HTTP_CONSOLE}")

@@ -310,6 +310,48 @@
 #endif
 
 /* ------------------------------------------------------------------------- */
+/* SSH console server (pico_usb_ncm_sshd)                                    */
+/* ------------------------------------------------------------------------- */
+
+#ifndef PICO_USB_NCM_SSHD_PORT
+#define PICO_USB_NCM_SSHD_PORT              22
+#endif
+
+/* Output buffer, a power of two. Before a session opens it keeps the latest
+ * output, replayed after login; an open session too slow to drain it loses
+ * output, counted. */
+#ifndef PICO_USB_NCM_SSHD_TX_BUFFER_SIZE
+#define PICO_USB_NCM_SSHD_TX_BUFFER_SIZE    4096
+#endif
+
+/* Input buffer, a power of two; also the channel window offered to the
+ * client, so it never overflows */
+#ifndef PICO_USB_NCM_SSHD_RX_BUFFER_SIZE
+#define PICO_USB_NCM_SSHD_RX_BUFFER_SIZE    256
+#endif
+
+/* Largest packet accepted (RFC 4253 packet_length). Bounds the input
+ * buffer; must hold the client's KEXINIT, about 1.5-2 KB from OpenSSH. */
+#ifndef PICO_USB_NCM_SSHD_MAX_PACKET
+#define PICO_USB_NCM_SSHD_MAX_PACKET        4096
+#endif
+
+/* Time allowed from connecting to a successful login */
+#ifndef PICO_USB_NCM_SSHD_LOGIN_GRACE_MS
+#define PICO_USB_NCM_SSHD_LOGIN_GRACE_MS    30000
+#endif
+
+/* Failed password attempts allowed per connection, and the delay before
+ * each failure is answered */
+#ifndef PICO_USB_NCM_SSHD_MAX_AUTH_TRIES
+#define PICO_USB_NCM_SSHD_MAX_AUTH_TRIES    3
+#endif
+
+#ifndef PICO_USB_NCM_SSHD_AUTH_DELAY_MS
+#define PICO_USB_NCM_SSHD_AUTH_DELAY_MS     1000
+#endif
+
+/* ------------------------------------------------------------------------- */
 /* HID                                                                       */
 /* ------------------------------------------------------------------------- */
 

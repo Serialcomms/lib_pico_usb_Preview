@@ -198,17 +198,17 @@ if (NOT TARGET pico_usb_core)
         # and the message below says so.
         if (TARGET pico_mbedtls)
 
-            add_library(pico_usb_ncm_ssh INTERFACE)
+            # Shared by the client and the server, so an application with
+            # both gets one entropy hook and one mbedTLS configuration
+            add_library(pico_usb_ncm_ssh_crypto INTERFACE)
 
-            target_sources(pico_usb_ncm_ssh INTERFACE
-                ${CMAKE_CURRENT_LIST_DIR}/ssh/usb_ncm_ssh.c
+            target_sources(pico_usb_ncm_ssh_crypto INTERFACE
                 # mbedtls_hardware_poll(), which pico_mbedtls would bring in
                 # along with X.509 and TLS
                 ${PICO_SDK_PATH}/src/rp2_common/pico_mbedtls/pico_mbedtls.c
             )
 
-            target_link_libraries(pico_usb_ncm_ssh INTERFACE
-                pico_usb_ncm_lwip
+            target_link_libraries(pico_usb_ncm_ssh_crypto INTERFACE
                 pico_mbedtls_crypto
                 pico_mbedtls_headers
                 pico_rand
@@ -216,15 +216,52 @@ if (NOT TARGET pico_usb_core)
 
             # ssh/mbedtls_config.h: the SDK's pico_mbedtls_config.h includes
             # "mbedtls_config.h" by name, and this one enables only what the
-            # client uses
-            target_include_directories(pico_usb_ncm_ssh SYSTEM INTERFACE
+            # client and server use
+            target_include_directories(pico_usb_ncm_ssh_crypto SYSTEM INTERFACE
                 ${CMAKE_CURRENT_LIST_DIR}/ssh
+            )
+
+            add_library(pico_usb_ncm_ssh INTERFACE)
+
+            target_sources(pico_usb_ncm_ssh INTERFACE
+                ${CMAKE_CURRENT_LIST_DIR}/ssh/usb_ncm_ssh.c
+            )
+
+            target_link_libraries(pico_usb_ncm_ssh INTERFACE
+                pico_usb_ncm_lwip
+                pico_usb_ncm_ssh_crypto
+            )
+
+            # ---- SSH-2 console server on the lwIP stack ----
+            #
+            #   target_link_libraries(my_app pico_usb_ncm_sshd)
+            #
+            # The host key lives in one flash sector (sshd_storage_flash.c),
+            # hence hardware_flash and pico_flash.
+            add_library(pico_usb_ncm_sshd INTERFACE)
+
+            target_sources(pico_usb_ncm_sshd INTERFACE
+                ${CMAKE_CURRENT_LIST_DIR}/sshd/usb_ncm_sshd.c
+                ${CMAKE_CURRENT_LIST_DIR}/sshd/usb_ncm_sshd_stdio.c
+                ${CMAKE_CURRENT_LIST_DIR}/sshd/sshd_codec.c
+                ${CMAKE_CURRENT_LIST_DIR}/sshd/sshd_crypto.c
+                ${CMAKE_CURRENT_LIST_DIR}/sshd/sshd_hostkey.c
+                ${CMAKE_CURRENT_LIST_DIR}/sshd/sshd_storage_flash.c
+            )
+
+            target_link_libraries(pico_usb_ncm_sshd INTERFACE
+                pico_usb_ncm_lwip
+                pico_usb_ncm_ssh_crypto
+                pico_stdio
+                pico_sync
+                hardware_flash
+                pico_flash
             )
 
         else()
 
             message(STATUS
-                "lib_pico_usb: pico_usb_ncm_ssh not available - the Pico SDK's mbedTLS "
+                "lib_pico_usb: pico_usb_ncm_ssh and pico_usb_ncm_sshd not available - the Pico SDK's mbedTLS "
                 "(lib/mbedtls) is not present.")
 
         endif()

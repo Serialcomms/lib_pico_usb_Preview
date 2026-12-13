@@ -83,7 +83,8 @@ Configure-time options:
 | `HTTP_WRITE_CHUNK_MAX` | `TCP_MSS` | Cap on one `tcp_write`; set small to exercise split writes |
 | `HTTP_TEMPERATURE` | 1 | Show the on-chip temperature; 0 leaves out the ADC |
 | `HTTP_MDNS_NAME` | `rp2040` / `rp2350` | mDNS name, one label without `.local`; empty leaves mDNS out |
-| `HTTP_CONSOLE` | `usb` | `telnet`: console on TCP port 23 instead of a USB serial port; `tcp`: the same, raw, for `nc` |
+| `HTTP_CONSOLE` | `usb` | `telnet`: console on TCP port 23 instead of a USB serial port; `tcp`: the same, raw, for `nc`; `ssh`: SSH on port 22, needs `SSH_PASSWORD` |
+| `SSH_USER`, `SSH_PASSWORD` | `pico`, none | `HTTP_CONSOLE=ssh` login; only the password's SHA-256 is built in |
 
 Example: `cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1`.
 

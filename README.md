@@ -19,8 +19,10 @@ Ubuntu and macOS hosts. Sections below expand on tap.
   application claim frames before lwIP sees them. The device never serves
   DHCP ([DESIGN.md](docs/DESIGN.md), "Why a USB device does not serve DHCP").
 * Optional telnet console in place of a USB serial port
-  (`pico_usb_ncm_telnet`).
-* Lock-free ring buffers, no `malloc`.
+  (`pico_usb_ncm_telnet`), or an SSH console with password login
+  (`pico_usb_ncm_sshd`).
+* Lock-free ring buffers, no `malloc` outside mbedTLS (the SSH client and
+  server: its bignum arithmetic allocates).
 * Pico SDK 2.x (tested with 2.3.1) on `pico`, `pico_w`, `pico2`, `pico2_w`
   and the Pimoroni Pico Plus 2.
 
@@ -37,6 +39,7 @@ Ubuntu and macOS hosts. Sections below expand on tap.
 | Throughput (`ncm_iperf`) | Ubuntu: 6.6 Mbit/s in, 7.7 Mbit/s out, 68% and 79% of the full-speed USB ceiling |
 | Telnet and raw TCP console (`pico_usb_ncm_telnet`) | `ncm_http` on hardware |
 | SSH client (`pico_usb_ncm_ssh`) | `ssh_client` on RP2040 and RP2350 against OpenSSH |
+| SSH console server (`pico_usb_ncm_sshd`) | OpenSSH 9.6 and PuTTY `plink` against the server on a PC (`test/sshd`); not yet on hardware |
 
 Not yet tested: Windows 11, bridged rather than shared host networking,
 and throughput on hosts other than Ubuntu. Everything is also exercised on

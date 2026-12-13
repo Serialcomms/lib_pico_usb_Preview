@@ -171,19 +171,20 @@ else
     echo "      git -C $SDK submodule update --init lib/lwip"
 fi
 
-# The SSH client needs lwIP and mbedTLS, another SDK submodule, built with
-# lib_pico_usb/ssh/mbedtls_config.h through the SDK's pico_mbedtls_config.h,
-# as lib_pico_usb/CMakeLists.txt sets up pico_usb_ncm_ssh.
+# The SSH client and server need lwIP and mbedTLS, another SDK submodule,
+# built with lib_pico_usb/ssh/mbedtls_config.h through the SDK's
+# pico_mbedtls_config.h, as lib_pico_usb/CMakeLists.txt sets up
+# pico_usb_ncm_ssh_crypto.
 MBEDTLS="$SDK/lib/mbedtls"
 SSH_SOURCES=""
 SSH_FLAGS=""
 
 if [ -n "$LWIP_SOURCES" ] && [ -f "$MBEDTLS/include/mbedtls/mbedtls_config.h" ]; then
-    SSH_SOURCES="$LIB/ssh"
-    SSH_FLAGS="-isystem $MBEDTLS/include -I$LIB/ssh"
+    SSH_SOURCES="$LIB/ssh $LIB/sshd"
+    SSH_FLAGS="-isystem $MBEDTLS/include -I$LIB/ssh -I$LIB/sshd"
     SSH_FLAGS="$SSH_FLAGS -DMBEDTLS_CONFIG_FILE=\"pico_mbedtls_config.h\""
 else
-    echo "note: lwIP or $MBEDTLS is missing, so the SSH client is skipped."
+    echo "note: lwIP or $MBEDTLS is missing, so the SSH client and server are skipped."
     echo "      git -C $SDK submodule update --init lib/mbedtls"
 fi
 
@@ -219,7 +220,7 @@ check_chip() {
         fi
     done
 
-    for src in ${SSH_SOURCES:+"$SSH_SOURCES"/*.c}; do
+    for src in $(for d in $SSH_SOURCES; do echo "$d"/*.c; done); do
         [ -f "$src" ] || continue
         if ! clang --target="$target" -mcpu="$cpu" -mthumb -ffreestanding -std=gnu11 -fsyntax-only \
                 -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wconversion \
@@ -302,6 +303,22 @@ check_chip() {
             failed=1
         fi
     done
+
+    # ncm_http again with the SSH console, the other side of its #if
+    if [ -n "$SSH_SOURCES" ]; then
+        if ! clang --target="$target" -mcpu="$cpu" -mthumb -ffreestanding -std=gnu11 -fsyntax-only \
+                -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
+                -Wno-unused-parameter \
+                -DPICO_ON_DEVICE=1 -DLIB_PICO_STDIO=1 -DPICO_32BIT=1 -DUSB_IRQ_CORE=0 \
+                -DPICO_BOARD="\"$board\"" $defines \
+                -DPICO_USB_NCM_LWIP_ADDRESSING=2 -DPICO_USB_NCM_LWIPOPTS_EXTRA=\"http_lwipopts.h\" \
+                -I"$HERE/../examples/ncm_http" -DHTTP_PORT=80 -DHTTP_REFRESH_SECONDS=5 \
+                -DHTTP_MAX_CONNECTIONS=3 -DHTTP_BODY_MAX=3584 -DHTTP_TEMPERATURE=1 \
+                -DHTTP_CONSOLE_SSH=1 -DHTTP_SSH_USER=\"pico\" -DHTTP_SSH_PASSWORD_SHA256=0x01,0x02 \
+                $(common_includes "$chip") "$HERE/../examples/ncm_http/main.c"; then
+            failed=1
+        fi
+    fi
 
     return $failed
 }
