@@ -33,6 +33,7 @@ static struct {
     bool expect_data1_out[16];
     uint32_t status_in_acked;       /* control status stages the host has seen */
     sim_reboot_t reboot;
+    sim_wait_hook_t wait_hook;
 } sim;
 
 /* ------------------------------------------------------------------------- */
@@ -61,6 +62,14 @@ void usb_busy_wait_cycles(uint32_t cycles) {
 void usb_wait_ms(uint32_t ms) {
     sim.reboot.waited_ms += ms;
     sim.time_us += ms * 1000u;
+
+    if (sim.wait_hook != NULL) {
+        sim.wait_hook(sim.reboot.waited_ms);
+    }
+}
+
+void sim_set_wait_hook(sim_wait_hook_t hook) {
+    sim.wait_hook = hook;
 }
 
 void usb_platform_reboot(bool to_bootsel) {
@@ -140,6 +149,10 @@ static void fail(const char *fmt, ...) {
 }
 
 static bool in_handler;
+
+bool usb_in_interrupt(void) {
+    return in_handler;
+}
 
 void sim_apply_aliases(void) {
     uint32_t *regs = (uint32_t *) mock_usb_regs;

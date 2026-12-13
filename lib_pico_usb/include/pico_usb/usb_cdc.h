@@ -94,6 +94,7 @@ struct usb_cdc {
     bool serial_state_pending;
     bool tx_zero_length_needed;     /* last packet sent was full size */
     volatile bool configured;
+    volatile bool detaching;        /* orderly disconnect: serial state held at 0 */
 };
 
 /* Initialise a port and register it with the device core. config may be
@@ -128,7 +129,9 @@ uint32_t usb_cdc_write_string(usb_cdc_t *cdc, const char *s);
 bool usb_cdc_write_flush(usb_cdc_t *cdc, uint32_t timeout_ms);
 
 /* Report modem signals to the host (USB_CDC_SERIAL_STATE_DCD and friends).
- * The host sees them as carrier detect, ring indicator, and so on. */
+ * The host sees them as carrier detect, ring indicator, and so on.
+ * usb_device_orderly_disconnect() and usb_device_reboot() send 0 first,
+ * and hold it there until the disconnect. */
 void usb_cdc_set_serial_state(usb_cdc_t *cdc, uint8_t state);
 
 /* Bind this port to the Pico SDK stdio (printf, getchar, ...). Returns false

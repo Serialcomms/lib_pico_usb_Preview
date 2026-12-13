@@ -31,7 +31,7 @@
                     usb_hw.c          controller reset, muxing, pull-up, interrupt enables
                     usb_ring_buffer.c SPSC ring buffer used by the classes
                     usb_ms_os.c       Microsoft OS descriptors, so Windows binds its NCM driver
-                    usb_reboot.c      disconnect, wait, then reboot
+                    usb_reboot.c      orderly disconnect, wait, then reboot
  ------------------------------------------------------------------------
  hardware           usb_hw (registers) and usb_dpram (4 KB dual-port RAM)
 ```
@@ -860,8 +860,20 @@ static const usb_class_driver_t my_driver = {
     .configured = my_configured,                // open endpoints with usb_endpoint_open()
     .control_request = my_control_request,      // class requests; reply via usb_control.h
     .ms_compatible_id = NULL,                   // or "WINNCM" etc. if Windows needs the hint
+    .detach_begin = NULL,                       // optional: tell the host before a disconnect
+    .detach_pending = NULL,                     // optional: true until the host has heard it
 };
 ```
+
+`detach_begin()` and `detach_pending()` run in thread context during
+`usb_device_orderly_disconnect()`. The first queues the goodbye (by
+`usb_endpoint_request_service()`, like any thread-side change) and sets a
+flag the driver checks, so that nothing raises the state again until
+`configured(false)`, where the flag is cleared. The second is polled every
+millisecond; return true while the host has yet to collect the notification
+(`usb_endpoint_in_is_idle()` on the interrupt endpoint is the test) or
+while any courtesy dwell lasts. Return false once not configured: a bus
+reset during the wait ends it. See the CDC and NCM drivers.
 
 and register an instance with `usb_class_register(&my_driver, &instance)`
 before `usb_device_init()`. The HID driver (`hid/usb_hid.c`) is the short

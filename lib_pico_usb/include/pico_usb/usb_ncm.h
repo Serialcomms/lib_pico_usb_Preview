@@ -119,6 +119,7 @@ struct usb_ncm {
     volatile bool data_enabled;         /* alternate setting 1 selected */
     uint8_t alternate_setting;
     volatile bool link_up;
+    volatile bool detaching;            /* orderly disconnect: link held down */
 
     /* Everything is forwarded until the host sets a filter */
     uint16_t packet_filter;
@@ -180,7 +181,9 @@ const uint8_t *usb_ncm_get_mac_address(const usb_ncm_t *ncm);
 bool usb_ncm_link_up(const usb_ncm_t *ncm);
 
 /* The host sees a cable plugged in or pulled out. Unneeded with
- * PICO_USB_NCM_LINK_UP_ON_CONFIGURE, the default. */
+ * PICO_USB_NCM_LINK_UP_ON_CONFIGURE, the default. usb_device_orderly_disconnect()
+ * and usb_device_reboot() report the link down first, and hold it there
+ * until the disconnect. */
 void usb_ncm_set_link_up(usb_ncm_t *ncm, bool up);
 
 /* Data interface enabled, whatever the link state */

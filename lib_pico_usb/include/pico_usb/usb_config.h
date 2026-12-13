@@ -81,6 +81,13 @@
 #define PICO_USB_REBOOT_DISCONNECT_MS       600
 #endif
 
+/* Longest usb_device_orderly_disconnect() waits, before dropping the
+ * pull-up, for the host to collect each class's goodbye (CDC: DCD and DSR
+ * off; NCM: link down). Bounds the wait when the host has stopped polling. */
+#ifndef PICO_USB_DETACH_TIMEOUT_MS
+#define PICO_USB_DETACH_TIMEOUT_MS          1000
+#endif
+
 /* USB interrupt priority (0 highest, 0xC0 lowest) */
 #ifndef PICO_USB_IRQ_PRIORITY
 #define PICO_USB_IRQ_PRIORITY               PICO_DEFAULT_IRQ_PRIORITY
@@ -218,6 +225,15 @@
  * usb_ncm_set_link_up() */
 #ifndef PICO_USB_NCM_LINK_UP_ON_CONFIGURE
 #define PICO_USB_NCM_LINK_UP_ON_CONFIGURE   1
+#endif
+
+/* Orderly disconnect: how long, from its start, the host is left to bring
+ * the interface down after collecting the link-down notification (its
+ * network manager deconfigures addresses and routes) before the device
+ * goes. Ends early if the host deselects the data interface. Capped by
+ * PICO_USB_DETACH_TIMEOUT_MS. */
+#ifndef PICO_USB_NCM_DETACH_LINK_MS
+#define PICO_USB_NCM_DETACH_LINK_MS         500
 #endif
 
 /* Apply SET_ETHERNET_PACKET_FILTER (ECM 1.2 6.2.4) to frames going to the

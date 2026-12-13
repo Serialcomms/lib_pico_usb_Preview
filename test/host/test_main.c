@@ -1403,6 +1403,124 @@ TEST(test_cdc_online_follows_dtr) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Orderly disconnect: CDC                                                   */
+/* ------------------------------------------------------------------------- */
+
+/* The host's side of the goodbye: poll the notification endpoint while the
+ * device waits, recording the serial states it reports */
+static struct {
+    int notifications;
+    uint8_t last_state;
+    bool saw_off;
+    bool on_after_off;
+    bool app_raises;                /* the application tries to raise DCD meanwhile */
+} cdc_goodbye;
+
+static void cdc_goodbye_host_polls(uint32_t waited_ms) {
+    uint8_t packet[64];
+    uint16_t len;
+
+    (void) waited_ms;
+
+    if (cdc_goodbye.app_raises) {
+        usb_cdc_set_serial_state(&serial, USB_CDC_SERIAL_STATE_DCD | USB_CDC_SERIAL_STATE_DSR);
+    }
+
+    while (sim_in_poll(CDC_NOTIFICATION_EP, packet, &len) == SIM_OK) {
+        cdc_goodbye.notifications++;
+        cdc_goodbye.last_state = packet[8];
+        cdc_goodbye.on_after_off |= cdc_goodbye.saw_off && packet[8] != 0;
+        cdc_goodbye.saw_off |= (packet[8] == 0);
+    }
+}
+
+static void bring_up_cdc_online(void) {
+    uint8_t packet[64];
+    uint16_t len;
+
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+    open_port();
+    CHECK_EQ(sim_in_poll(CDC_NOTIFICATION_EP, packet, &len), SIM_OK);   /* DCD | DSR */
+    CHECK_EQ(packet[8], USB_CDC_SERIAL_STATE_DCD | USB_CDC_SERIAL_STATE_DSR);
+
+    memset(&cdc_goodbye, 0, sizeof(cdc_goodbye));
+}
+
+TEST(test_cdc_reboot_drops_dcd_and_dsr_first) {
+    bring_up_cdc_online();
+    sim_set_wait_hook(cdc_goodbye_host_polls);
+
+    usb_device_reboot(false);
+
+    CHECK_EQ(cdc_goodbye.notifications, 1);
+    CHECK(cdc_goodbye.saw_off);
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK(!sim_reboot()->pullup_on);
+
+    /* Collected on the first poll, so no more than a millisecond's delay */
+    CHECK_EQ(sim_reboot()->waited_ms, 1 + PICO_USB_REBOOT_DISCONNECT_MS);
+}
+
+TEST(test_cdc_serial_state_held_off_during_disconnect) {
+    bring_up_cdc_online();
+    serial.config.manual_serial_state = true;
+    cdc_goodbye.app_raises = true;
+    sim_set_wait_hook(cdc_goodbye_host_polls);
+
+    usb_device_orderly_disconnect();
+
+    CHECK(cdc_goodbye.saw_off);
+    CHECK(!cdc_goodbye.on_after_off);
+    CHECK(!sim_pullup_on());
+
+    /* Reconnected, the port works normally again */
+    sim_set_wait_hook(NULL);
+    usb_device_connect();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK(!serial.detaching);
+}
+
+TEST(test_orderly_disconnect_gives_up_when_the_host_stops_polling) {
+    bring_up_cdc_online();
+
+    usb_device_reboot(false);
+
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK(!sim_reboot()->pullup_on);
+    CHECK_EQ(sim_reboot()->waited_ms, PICO_USB_DETACH_TIMEOUT_MS + PICO_USB_REBOOT_DISCONNECT_MS);
+}
+
+TEST(test_orderly_disconnect_skips_goodbyes_when_suspended) {
+    bring_up_cdc_online();
+    sim_suspend();
+
+    usb_device_reboot(false);
+
+    CHECK_EQ(sim_reboot()->waited_ms, PICO_USB_REBOOT_DISCONNECT_MS);
+}
+
+TEST(test_orderly_disconnect_before_enumeration_waits_for_nothing) {
+    bring_up_device();
+
+    usb_device_orderly_disconnect();
+
+    CHECK(!sim_pullup_on());
+    CHECK_EQ(sim_reboot()->waited_ms, 0);
+}
+
+/* A reboot carried out from the interrupt cannot wait for the host */
+TEST(test_pending_reboot_skips_goodbyes) {
+    bring_up_cdc_online();
+
+    usb_device_reboot_after_status(false);
+    sim_bus_reset();
+
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK_EQ(sim_reboot()->waited_ms, PICO_USB_REBOOT_DISCONNECT_MS);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Microsoft OS descriptors                                                  */
 /* ------------------------------------------------------------------------- */
 
@@ -2612,6 +2730,122 @@ TEST(test_ncm_notifications) {
     CHECK(notifications >= 1);
     CHECK(!net.connection_sent);
     CHECK(!usb_ncm_link_up(&net));
+}
+
+/* ------------------------------------------------------------------------- */
+/* Orderly disconnect: NCM                                                   */
+/* ------------------------------------------------------------------------- */
+
+static struct {
+    int link_down;                  /* NETWORK_CONNECTION(0) seen */
+    bool up_after_down;
+    bool host_deselects;            /* SET_INTERFACE 0 on seeing the link go */
+    bool app_raises;                /* the application tries to bring the link up meanwhile */
+} ncm_goodbye;
+
+static void ncm_goodbye_host_polls(uint32_t waited_ms) {
+    uint8_t packet[64];
+    uint16_t len;
+
+    (void) waited_ms;
+
+    if (ncm_goodbye.app_raises) {
+        usb_ncm_set_link_up(&net, true);
+    }
+
+    while (sim_in_poll(NCM_NOTIFICATION_EP, packet, &len) == SIM_OK) {
+        if (packet[1] != USB_CDC_NOTIFY_NETWORK_CONNECTION) {
+            ncm_goodbye.up_after_down |= ncm_goodbye.link_down > 0;     /* speed: link coming back */
+            continue;
+        }
+
+        if (ntb_read16(packet + 2) == 0) {
+            ncm_goodbye.link_down++;
+        } else {
+            ncm_goodbye.up_after_down |= ncm_goodbye.link_down > 0;
+        }
+    }
+
+    if (ncm_goodbye.host_deselects && ncm_goodbye.link_down > 0 && usb_ncm_data_enabled(&net)) {
+        CHECK_EQ(ncm_set_interface(NCM_DATA_INTERFACE, 0, NCM_BULK_EP), SIM_OK);
+    }
+}
+
+static void bring_up_ncm_link(bool data_selected) {
+    uint8_t packet[64];
+    uint16_t len;
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    if (data_selected) {
+        ncm_enable_data();
+    } else {
+        while (sim_in_poll(NCM_NOTIFICATION_EP, packet, &len) == SIM_OK) {
+        }
+    }
+
+    memset(&ncm_goodbye, 0, sizeof(ncm_goodbye));
+}
+
+/* A host that keeps the data interface selected after a link loss is given
+ * the whole dwell to bring its interface down */
+TEST(test_ncm_reboot_reports_the_link_down_first) {
+    bring_up_ncm_link(true);
+    sim_set_wait_hook(ncm_goodbye_host_polls);
+
+    usb_device_reboot(false);
+
+    CHECK_EQ(ncm_goodbye.link_down, 1);
+    CHECK(!ncm_goodbye.up_after_down);
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK(!sim_reboot()->pullup_on);
+    CHECK_EQ(sim_reboot()->waited_ms, PICO_USB_NCM_DETACH_LINK_MS + PICO_USB_REBOOT_DISCONNECT_MS);
+
+    /* The data path was shut down with the configuration */
+    CHECK(!ncm_events.enabled);
+}
+
+TEST(test_ncm_orderly_disconnect_ends_when_the_host_deselects) {
+    bring_up_ncm_link(true);
+    ncm_goodbye.host_deselects = true;
+    sim_set_wait_hook(ncm_goodbye_host_polls);
+
+    usb_device_orderly_disconnect();
+
+    CHECK_EQ(ncm_goodbye.link_down, 1);
+    CHECK(!sim_pullup_on());
+    CHECK(sim_reboot()->waited_ms < 5);
+}
+
+TEST(test_ncm_orderly_disconnect_without_the_data_interface_does_not_dwell) {
+    bring_up_ncm_link(false);
+    sim_set_wait_hook(ncm_goodbye_host_polls);
+
+    usb_device_orderly_disconnect();
+
+    CHECK_EQ(ncm_goodbye.link_down, 1);
+    CHECK_EQ(sim_reboot()->waited_ms, 1);
+}
+
+TEST(test_ncm_link_held_down_during_disconnect) {
+    bring_up_ncm_link(true);
+    ncm_goodbye.app_raises = true;
+    sim_set_wait_hook(ncm_goodbye_host_polls);
+
+    usb_device_orderly_disconnect();
+
+    CHECK_EQ(ncm_goodbye.link_down, 1);
+    CHECK(!ncm_goodbye.up_after_down);
+    CHECK(!net.link_up);
+    CHECK(!sim_pullup_on());
+
+    /* Reconnected, the link comes up on configuration as usual */
+    sim_set_wait_hook(NULL);
+    usb_device_connect();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK(!net.detaching);
+    CHECK(net.link_up);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -6281,6 +6515,12 @@ int main(void) {
     run_test_ring_buffer_odd_size();
     run_test_disconnect_from_other_core();
     run_test_cdc_online_follows_dtr();
+    run_test_cdc_reboot_drops_dcd_and_dsr_first();
+    run_test_cdc_serial_state_held_off_during_disconnect();
+    run_test_orderly_disconnect_gives_up_when_the_host_stops_polling();
+    run_test_orderly_disconnect_skips_goodbyes_when_suspended();
+    run_test_orderly_disconnect_before_enumeration_waits_for_nothing();
+    run_test_pending_reboot_skips_goodbyes();
     run_test_cdc_1200_baud_reboots_after_the_status_stage();
     run_test_cdc_1200_baud_ignored_unless_enabled();
     run_test_cdc_dtr_drop_at_other_baud_does_not_reboot();
@@ -6318,6 +6558,10 @@ int main(void) {
     run_test_ncm_alternate_settings();
     run_test_ncm_reports_the_link_again_when_the_host_reselects_the_interface();
     run_test_ncm_notifications();
+    run_test_ncm_reboot_reports_the_link_down_first();
+    run_test_ncm_orderly_disconnect_ends_when_the_host_deselects();
+    run_test_ncm_orderly_disconnect_without_the_data_interface_does_not_dwell();
+    run_test_ncm_link_held_down_during_disconnect();
     run_test_ncm_set_interface_to_the_same_setting();
     run_test_ncm_set_ntb_input_size_is_honoured();
     run_test_ncm_halt_discards_part_sent_block();

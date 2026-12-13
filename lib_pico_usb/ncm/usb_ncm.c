@@ -1357,6 +1357,7 @@ static void ncm_configured(void *instance, bool configured) {
     data_shutdown(ncm);
 
     ncm->configured = false;
+    ncm->detaching = false;
     ncm->alternate_setting = 0;
     ncm->notification_ep = NULL;
     ncm->link_up = false;
@@ -1391,12 +1392,53 @@ static void ncm_configured(void *instance, bool configured) {
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* Orderly disconnect                                                        */
+/* ------------------------------------------------------------------------- */
+
+/* Pull the cable: the host takes the carrier down and its network manager
+ * deconfigures the interface, instead of losing it mid-session. */
+static void ncm_detach_begin(void *instance) {
+    usb_ncm_t *ncm = instance;
+
+    ncm->detaching = true;
+    usb_endpoint_memory_barrier();
+    usb_ncm_set_link_up(ncm, false);
+}
+
+/* connection_sent is also false when the host was never told the link was
+ * up, or forgot it on reselecting the data interface: nothing to retract */
+static bool link_down_delivered(const usb_ncm_t *ncm, usb_endpoint_t *ep) {
+    return !ncm->link_up && !ncm->connection_sent && usb_endpoint_in_is_idle(ep);
+}
+
+/* Until the host has taken NETWORK_CONNECTION(0), then for up to
+ * PICO_USB_NCM_DETACH_LINK_MS while it still has the data interface
+ * selected. A host need not deselect it after a link loss, so the dwell
+ * is a courtesy, not a handshake. */
+static bool ncm_detach_pending(void *instance, uint32_t elapsed_ms) {
+    usb_ncm_t *ncm = instance;
+    usb_endpoint_t *ep = ncm->notification_ep;   /* read once: the interrupt may clear it */
+
+    if (ep == NULL || !ncm->configured) {
+        return false;
+    }
+
+    if (!link_down_delivered(ncm, ep)) {
+        return true;
+    }
+
+    return ncm->data_enabled && elapsed_ms < PICO_USB_NCM_DETACH_LINK_MS;
+}
+
 static const usb_class_driver_t ncm_class_driver = {
     .name = "CDC/NCM",
     .interface_count = 2,
     .build_descriptors = ncm_build_descriptors,
     .configured = ncm_configured,
     .control_request = ncm_control_request,
+    .detach_begin = ncm_detach_begin,
+    .detach_pending = ncm_detach_pending,
 
     /* Windows 11 binds its in-box UsbNcm.sys from the class codes alone;
      * Windows 10 does not reliably do so and matches this compatible ID
@@ -1459,10 +1501,22 @@ bool usb_ncm_data_enabled(const usb_ncm_t *ncm) {
     return ncm->configured && ncm->data_enabled;
 }
 
+/* During an orderly disconnect only "down" is accepted. The second look at
+ * detaching catches ncm_detach_begin() on the other core landing between
+ * the first look and the store. */
+static void link_up_store(usb_ncm_t *ncm, bool up) {
+    ncm->link_up = up && !ncm->detaching;
+    usb_endpoint_memory_barrier();
+
+    if (ncm->detaching) {
+        ncm->link_up = false;
+    }
+}
+
 void usb_ncm_set_link_up(usb_ncm_t *ncm, bool up) {
     usb_endpoint_t *ep = ncm->notification_ep;   /* read once: the interrupt may clear it */
 
-    ncm->link_up = up;
+    link_up_store(ncm, up);
 
     if (ep == NULL || !ncm->configured) {
         return;

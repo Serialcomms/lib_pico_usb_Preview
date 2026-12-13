@@ -203,6 +203,8 @@ target_compile_definitions(my_app PRIVATE
 | `PICO_USB_NCM_TELNET_TX_BUFFER_SIZE` | 4096 | Console output buffer; also the history replayed on connect |
 | `PICO_USB_NCM_TELNET_RX_BUFFER_SIZE` | 256 | Console input buffer |
 | `PICO_USB_REBOOT_DISCONNECT_MS` | 600 | How long `usb_device_reboot()` stays disconnected before rebooting |
+| `PICO_USB_DETACH_TIMEOUT_MS` | 1000 | Longest an orderly disconnect waits for the host to collect the goodbyes |
+| `PICO_USB_NCM_DETACH_LINK_MS` | 500 | NCM: dwell after link down while the data interface stays selected |
 | `PICO_USB_MAX_CLASS_INSTANCES` | 4 | Class instances per device |
 | `PICO_USB_IRQ_PRIORITY` | SDK default | USB interrupt priority |
 | `PICO_USB_RP2040_E15_FIX` | 1 on RP2040 | Bulk IN babble workaround for Pi 4 hubs |
@@ -256,11 +258,34 @@ interrupt ends with `__sev()`, so a main loop on the other core sleeping in
 
 ## 9. Rebooting
 
-`usb_device_reboot(to_bootsel)` disconnects, waits
+`usb_device_reboot(to_bootsel)` disconnects in an orderly way, waits
 `PICO_USB_REBOOT_DISCONNECT_MS` (600 ms), then reboots into BOOTSEL or the
 application. A bare `watchdog_reboot()` or `reset_usb_boot()` drops the
 pull-up for only a few milliseconds, which a hub can miss, leaving the host
 holding the old device while the new one fails to enumerate.
+
+The orderly part, also available alone as `usb_device_orderly_disconnect()`,
+tells the host each function is going before the pull-up drops:
+
+| Class | Goodbye | Done when |
+|---|---|---|
+| CDC | `SERIAL_STATE` with DCD and DSR off | the host has taken it |
+| NCM | `NETWORK_CONNECTION` link down | the host has taken it, then the data interface is deselected or `PICO_USB_NCM_DETACH_LINK_MS` (500 ms) has passed |
+
+The host's terminal sees the line hang up and its network manager takes
+the interface down, rather than either finding the device gone
+mid-session. Until the disconnect, `usb_cdc_set_serial_state()` and
+`usb_ncm_set_link_up()` cannot raise the signals again, and nor can the
+host raising DTR. The wait is capped at `PICO_USB_DETACH_TIMEOUT_MS`
+(1000 ms). Against a host that keeps the NCM data interface selected
+after a link loss, an NCM reboot takes about 1.1 s; against one that
+deselects it, or for a CDC-only device, about 0.6 s.
+
+There is nobody to tell, and the goodbyes are skipped, before enumeration
+and while suspended. There is no way to wait for the answer from an
+interrupt handler, so a reboot from one is a plain disconnect; that
+includes `usb_device_reboot_after_status()` below. Do not call either with
+interrupts disabled on the core that services the USB interrupt.
 
 It works from either core. The other core keeps running during the wait,
 so stop any flash writes first.

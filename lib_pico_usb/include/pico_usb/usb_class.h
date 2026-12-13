@@ -63,6 +63,17 @@ typedef struct {
      * NULL for a function Windows already matches, such as CDC/ACM or HID. */
     const char *ms_compatible_id;
     const char *ms_subcompatible_id;
+
+    /* Optional: orderly disconnect (usb_device_orderly_disconnect()).
+     * detach_begin() tells the host the function is going away - CDC drops
+     * DCD and DSR, NCM reports the link down - and stops the application
+     * undoing that. Called in thread context, configured, not suspended,
+     * with the USB interrupt running. detach_pending() is then polled every
+     * millisecond, elapsed_ms counting from detach_begin(), until it returns
+     * false for every instance or PICO_USB_DETACH_TIMEOUT_MS passes.
+     * Neither is called when the disconnect happens in interrupt context. */
+    void (*detach_begin)(void *instance);
+    bool (*detach_pending)(void *instance, uint32_t elapsed_ms);
 } usb_class_driver_t;
 
 /* Register an instance. Must be called before usb_device_init(). Returns

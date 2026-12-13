@@ -35,6 +35,7 @@ void usb_critical_exit(uint32_t state);
 uint8_t usb_core_num(void);
 void usb_signal_event(void);
 void usb_wait_ms(uint32_t ms);
+bool usb_in_interrupt(void);                   /* true inside sim_run_interrupts() */
 void usb_platform_reboot(bool to_bootsel);     /* records the call and returns */
 void panic(const char *fmt, ...);
 
@@ -50,6 +51,12 @@ typedef struct {
 } sim_reboot_t;
 
 const sim_reboot_t *sim_reboot(void);
+
+/* Called on every usb_wait_ms(), so a test can play the host while thread
+ * code waits for it (polling a notification endpoint, say). NULL for none;
+ * sim_reset() clears it. */
+typedef void (*sim_wait_hook_t)(uint32_t waited_ms);
+void sim_set_wait_hook(sim_wait_hook_t hook);
 uint32_t sim_status_in_acked(void);
 bool sim_pullup_on(void);           /* D+ pull-up enabled: visible to the host */
 
