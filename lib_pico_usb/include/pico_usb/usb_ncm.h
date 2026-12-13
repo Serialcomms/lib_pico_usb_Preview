@@ -120,6 +120,7 @@ struct usb_ncm {
     uint8_t alternate_setting;
     volatile bool link_up;
     int8_t link_requested;              /* last usb_ncm_set_link_up(): -1 never called, 0, 1 */
+    volatile bool detaching;            /* orderly disconnect: link held down */
 
     /* Everything is forwarded until the host sets a filter */
     uint16_t packet_filter;
@@ -184,7 +185,9 @@ bool usb_ncm_link_up(const usb_ncm_t *ncm);
  * PICO_USB_NCM_LINK_UP_ON_CONFIGURE, the default. Once called, the state
  * set here is also the one each later configuration starts with, in place
  * of PICO_USB_NCM_LINK_UP_ON_CONFIGURE; it may be called before the host
- * has configured the device. */
+ * has configured the device. usb_device_orderly_disconnect() and
+ * usb_device_reboot() report the link down first, and hold it there until
+ * the disconnect, without changing the state asked for here. */
 void usb_ncm_set_link_up(usb_ncm_t *ncm, bool up);
 
 /* Data interface enabled, whatever the link state */

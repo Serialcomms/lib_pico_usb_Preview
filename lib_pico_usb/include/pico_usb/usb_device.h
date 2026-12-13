@@ -123,9 +123,23 @@ void usb_device_set_callbacks(const usb_device_callbacks_t *callbacks);
 void usb_device_connect(void);
 void usb_device_disconnect(void);
 
-/* Disconnect, wait PICO_USB_REBOOT_DISCONNECT_MS so the hub and host see
- * the device leave, then reboot: into BOOTSEL if to_bootsel, otherwise
- * into the application. Does not return. Works from either core.
+/* Tell the host each function is going, then disconnect. Every class with
+ * detach hooks (usb_class.h) sends its goodbye - CDC ports drop DCD and
+ * DSR, NCM reports the link down - and the device waits, up to
+ * PICO_USB_DETACH_TIMEOUT_MS, for the host to collect them before dropping
+ * the pull-up. The host's terminal or network manager then sees a carrier
+ * loss rather than a device vanishing mid-session.
+ *
+ * Falls back to a plain usb_device_disconnect() when there is nobody to
+ * tell (not configured, suspended) or no way to wait for the answer:
+ * called from an interrupt handler. Not to be called with interrupts
+ * disabled on the core that services the USB interrupt. Works from either
+ * core. */
+void usb_device_orderly_disconnect(void);
+
+/* Orderly disconnect, wait PICO_USB_REBOOT_DISCONNECT_MS so the hub and
+ * host see the device leave, then reboot: into BOOTSEL if to_bootsel,
+ * otherwise into the application. Does not return. Works from either core.
  *
  * The other core keeps running during the wait and is reset with this one,
  * so stop any flash writes it may be doing first. Inside a control_request()

@@ -198,6 +198,7 @@ void usb_endpoint_handle_clear_halt(usb_endpoint_t *ep);
 void usb_control_reset(void);
 void usb_control_handle_setup(void);
 void usb_control_handle_buffer_done(bool in);
+void usb_control_handle_transaction_complete(void);
 void usb_control_stall(void);
 
 /* ------------------------------------------------------------------------- */
@@ -237,7 +238,7 @@ void usb_device_irq_handler(void);
 /* usb_reboot.c                                                              */
 /* ------------------------------------------------------------------------- */
 
-/* A control transfer's status stage has completed */
+/* A status stage armed with LAST_BUFF has completed (TRANS_COMPLETE) */
 void usb_reboot_status_stage_done(void);
 
 /* The host reset the bus before a pending reboot's status stage completed */

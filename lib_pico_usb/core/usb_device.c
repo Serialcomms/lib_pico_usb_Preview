@@ -327,25 +327,62 @@ static void handle_sof(void) {
     }
 }
 
-void usb_device_irq_handler(void) {
-    uint32_t ints = usb_hw->ints;
+/* Everything but BUFF_STATUS: at most once per control transfer, bus event
+ * or frame, never once per data packet */
+#if PICO_USB_COUNT_ERRORS
+#define USB_INTS_RARE_ERRORS USB_INTS_ERROR_ALL
+#else
+#define USB_INTS_RARE_ERRORS 0
+#endif
 
-    /* A bus reset first. With interrupts held off for a while (a flash
-     * erase, say) the reset and the host's first SETUP after it can both be
-     * pending here; answering the SETUP first would have the reset then wipe
-     * the reply, and the host time out during enumeration. Buffer
-     * completions from before the reset belong to transfers it ended, so the
-     * reset discards them. */
-    if (ints & USB_INTS_BUS_RESET_BITS) {
-        usb_device_handle_bus_reset();
-        usb_hw_clear->buf_status = usb_hw->buf_status;
-    }
+#define USB_INTS_RARE ( \
+    USB_INTS_TRANS_COMPLETE_BITS | USB_INTS_SETUP_REQ_BITS | USB_INTS_BUS_RESET_BITS | \
+    USB_INTS_DEV_SUSPEND_BITS | USB_INTS_DEV_RESUME_FROM_HOST_BITS | USB_INTS_DEV_SOF_BITS | \
+    USB_INTS_RARE_ERRORS)
 
-    /* Thread code forces BUFF_STATUS to get our attention; the real buffer
-     * status bits are read inside handle_buffer_status() */
+/* Thread code forces BUFF_STATUS to get our attention; the real buffer
+ * status bits are read inside handle_buffer_status() */
+static void handle_buffers(uint32_t ints) {
     if (ints & USB_INTS_BUFF_STATUS_BITS) {
         usb_hw_clear->intf = USB_INTF_BUFF_STATUS_BITS;
         handle_buffer_status();
+    }
+}
+
+/* With interrupts held off for a while (a flash erase, say) the reset and
+ * the host's first SETUP after it can both be pending; answering the SETUP
+ * first would have the reset then wipe the reply, and the host time out
+ * during enumeration. Buffer completions from before the reset belong to
+ * transfers it ended, so they are discarded. */
+static void handle_bus_reset_first(void) {
+    usb_device_handle_bus_reset();
+    usb_hw_clear->buf_status = usb_hw->buf_status;
+}
+
+static void handle_transaction_complete(void) {
+    usb_hw_clear->sie_status = USB_SIE_STATUS_TRANS_COMPLETE_BITS;
+    usb_control_handle_transaction_complete();
+}
+
+/* Out of line, so the per-packet path stays short. The order matters:
+ *
+ *   bus reset         first, as above
+ *   buffers           completions of the transfer in progress
+ *   TRANS_COMPLETE    the status packet that ended it, so a new address is
+ *                     in place before the next SETUP (the host allows the
+ *                     device 2 ms, USB 2.0 section 9.2.6.3); after a reset
+ *                     in the same interrupt it finds nothing pending
+ *   SETUP             the next request
+ *   the rest          bus state and counters */
+static __attribute__((noinline)) void handle_rare_events(uint32_t ints) {
+    if (ints & USB_INTS_BUS_RESET_BITS) {
+        handle_bus_reset_first();
+    }
+
+    handle_buffers(ints);
+
+    if (ints & USB_INTS_TRANS_COMPLETE_BITS) {
+        handle_transaction_complete();
     }
 
     if (ints & USB_INTS_SETUP_REQ_BITS) {
@@ -369,6 +406,17 @@ void usb_device_irq_handler(void) {
         handle_errors(ints);
     }
 #endif
+}
+
+void usb_device_irq_handler(void) {
+    uint32_t ints = usb_hw->ints;
+
+    /* The per-packet path: one test, then the buffers */
+    if (ints & USB_INTS_RARE) {
+        handle_rare_events(ints);
+    } else {
+        handle_buffers(ints);
+    }
 
     handle_disconnect_request();
     handle_wakeup_request();

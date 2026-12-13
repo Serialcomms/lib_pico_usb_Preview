@@ -13,6 +13,12 @@
  * in the class drivers) reply with usb_control_send(), usb_control_receive()
  * or usb_control_ack(); anything else is STALLed. Endpoint 0 is single
  * buffered and both directions share the hardware buffer ep0_buf_a.
+ *
+ * Some requests take effect only once the host has seen their status stage
+ * (SET_ADDRESS, a reboot asked for with usb_device_reboot_after_status()).
+ * Their status packet is armed with LAST_BUFF, so the SIE raises
+ * TRANS_COMPLETE when it goes, and the follow-up runs from that interrupt.
+ * Ordinary status stages carry no check for it.
  */
 
 #include <string.h>
@@ -32,6 +38,8 @@ static struct {
     control_stage_t stage;
     bool next_data1;
     bool reply_queued;              /* a handler accepted the current request */
+    bool dispatching;               /* inside a request handler */
+    bool status_in_deferred;        /* status IN to arm once the handler returns */
 
     const uint8_t *in_data;
     uint16_t in_remaining;
@@ -53,12 +61,16 @@ static inline io_rw_16 *ep0_control(bool in) {
     return (io_rw_16 *) (in ? &usb_dpram->ep_buf_ctrl[0].in : &usb_dpram->ep_buf_ctrl[0].out);
 }
 
-static void ep0_arm(bool in, uint16_t len, bool data1) {
+static void ep0_arm(bool in, uint16_t len, bool data1, bool last) {
     io_rw_16 *reg = ep0_control(in);
     uint16_t value = (uint16_t) (len & USB_BUF_LEN_MASK);
 
     if (data1) {
         value |= USB_BUF_DATA1;
+    }
+
+    if (last) {
+        value |= USB_BUF_LAST;
     }
 
     if (in) {
@@ -120,6 +132,7 @@ void usb_control_stall(void) {
     *ep0_control(false) = USB_BUF_STALL;
 
     control.stage = STAGE_IDLE;
+    control.status_in_deferred = false;
     control.reply_queued = true;        /* the request has been answered, with a STALL */
     usb_device.stats.stalls++;
 }
@@ -139,17 +152,36 @@ static void send_next_in_packet(void) {
         control.in_zero_length_needed = false;
     }
 
-    ep0_arm(true, len, take_data_toggle());
+    ep0_arm(true, len, take_data_toggle(), false);
 }
 
+/* Something waits on this status stage being seen by the host */
+static bool status_has_follow_up(void) {
+    return usb_device.pending_address != 0 || usb_device.pending_reboot != USB_REBOOT_NONE;
+}
+
+static void arm_status_in(void) {
+    ep0_arm(true, 0, true, status_has_follow_up());
+}
+
+/* Inside a handler the status IN waits until it returns: the handler may
+ * still ask for a follow-up (usb_device_reboot_after_status() after
+ * usb_control_ack()), which decides LAST_BUFF, and a buffer cannot be
+ * changed once armed. The host is NAKed for those few microseconds. */
 static void start_status_in(void) {
     control.stage = STAGE_STATUS_IN;
-    ep0_arm(true, 0, true);
+
+    if (control.dispatching) {
+        control.status_in_deferred = true;
+        return;
+    }
+
+    arm_status_in();
 }
 
 static void start_status_out(void) {
     control.stage = STAGE_STATUS_OUT;
-    ep0_arm(false, 0, true);
+    ep0_arm(false, 0, true, status_has_follow_up());
 }
 
 static void receive_next_out_packet(void) {
@@ -159,7 +191,7 @@ static void receive_next_out_packet(void) {
         len = USB_HW_EP0_MAX_PACKET;
     }
 
-    ep0_arm(false, len, take_data_toggle());
+    ep0_arm(false, len, take_data_toggle(), false);
 }
 
 void usb_control_send(const void *data, uint16_t len) {
@@ -242,6 +274,8 @@ static void dispatch_request(void) {
     bool accepted;
 
     control.reply_queued = false;
+    control.status_in_deferred = false;
+    control.dispatching = true;
 
     if (usb_setup_type(setup) == USB_REQUEST_TYPE_STANDARD) {
         accepted = usb_requests_handle_standard(setup);
@@ -249,8 +283,16 @@ static void dispatch_request(void) {
         accepted = usb_requests_dispatch_to_class(setup);
     }
 
+    control.dispatching = false;
+
     if (!accepted || !control.reply_queued) {
         usb_control_stall();
+        return;
+    }
+
+    if (control.status_in_deferred) {
+        control.status_in_deferred = false;
+        arm_status_in();
     }
 }
 
@@ -263,6 +305,11 @@ void usb_control_handle_setup(void) {
 
     read_setup_packet();
     usb_device.stats.setup_packets++;
+
+    /* A SET_ADDRESS whose status stage never completed does not take
+     * effect (USB 2.0 section 9.4.6). A pending reboot stands: the host
+     * asked for it. */
+    usb_device.pending_address = 0;
 
     /* The first data packet after SETUP is DATA1 */
     control.next_data1 = true;
@@ -313,17 +360,6 @@ static void handle_data_out_done(void) {
     }
 }
 
-static void handle_status_in_done(void) {
-    control.stage = STAGE_IDLE;
-
-    /* SET_ADDRESS takes effect once its status stage has been acknowledged */
-    if (usb_device.pending_address != 0) {
-        usb_device_set_address_now();
-    }
-
-    usb_reboot_status_stage_done();
-}
-
 void usb_control_handle_buffer_done(bool in) {
     switch (control.stage) {
         case STAGE_DATA_IN:
@@ -340,14 +376,13 @@ void usb_control_handle_buffer_done(bool in) {
 
         case STAGE_STATUS_IN:
             if (in) {
-                handle_status_in_done();
+                control.stage = STAGE_IDLE;
             }
             break;
 
         case STAGE_STATUS_OUT:
             if (!in) {
                 control.stage = STAGE_IDLE;
-                usb_reboot_status_stage_done();
             }
             break;
 
@@ -355,6 +390,16 @@ void usb_control_handle_buffer_done(bool in) {
         default:
             break;
     }
+}
+
+/* TRANS_COMPLETE: a status packet armed with LAST_BUFF has gone, so the
+ * host has its answer. Only such packets raise it. */
+void usb_control_handle_transaction_complete(void) {
+    if (usb_device.pending_address != 0) {
+        usb_device_set_address_now();
+    }
+
+    usb_reboot_status_stage_done();
 }
 
 void usb_control_reset(void) {

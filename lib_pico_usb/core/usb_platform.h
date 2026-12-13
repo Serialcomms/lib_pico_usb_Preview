@@ -75,6 +75,12 @@ void usb_lock_init(void);
 uint32_t usb_lock_enter(void);
 void usb_lock_exit(uint32_t state);
 
+/* True in an interrupt or exception handler, where nothing that needs the
+ * USB interrupt to run can be waited for */
+static inline bool usb_in_interrupt(void) {
+    return __get_current_exception() != 0;
+}
+
 /* Reset the chip, into BOOTSEL or the application. Does not return. */
 void usb_platform_reboot(bool to_bootsel);
 

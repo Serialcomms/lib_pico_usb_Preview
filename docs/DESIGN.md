@@ -31,7 +31,7 @@
                     usb_hw.c          controller reset, muxing, pull-up, interrupt enables
                     usb_ring_buffer.c SPSC ring buffer used by the classes
                     usb_ms_os.c       Microsoft OS descriptors, so Windows binds its NCM driver
-                    usb_reboot.c      disconnect, wait, then reboot
+                    usb_reboot.c      orderly disconnect, wait, then reboot
  ------------------------------------------------------------------------
  hardware           usb_hw (registers) and usb_dpram (4 KB dual-port RAM)
 ```
@@ -89,8 +89,26 @@ hardware clears the stall on the next SETUP.
 
 `usb_control_send()` clamps the reply to `wLength`, splits it into 64 byte
 packets, and appends a zero-length packet when the reply is shorter than
-`wLength` and a multiple of 64 bytes. `SET_ADDRESS` is applied only after
-its status stage has been acknowledged.
+`wLength` and a multiple of 64 bytes.
+
+`SET_ADDRESS`, and a reboot asked for with
+`usb_device_reboot_after_status()`, take effect only once the host has its
+answer. Their status packet is armed with `LAST_BUFF`, so the SIE raises
+`TRANS_COMPLETE` as it goes and the follow-up runs from that interrupt. No
+other packet is marked, so ordinary status stages carry no check for it. A
+status IN requested from inside a handler is armed when the handler
+returns, since the handler may ask for the reboot after acknowledging and a
+buffer cannot be changed once armed. A new SETUP before the status stage
+completes cancels a pending address (USB 2.0 section 9.4.6).
+
+The interrupt handler tests one mask on the per-packet path, then
+`BUFF_STATUS`. Everything else (bus reset, `TRANS_COMPLETE`, SETUP,
+suspend, resume, SOF, error counters) is handled out of line, in this
+order: a bus reset first, discarding buffer completions from before it,
+so that a reset and the host's next SETUP pending together do not have
+the reset wipe the reply; then buffer completions; then `TRANS_COMPLETE`,
+so a new address is in place before the next SETUP; then SETUP and the
+rest.
 
 ## Endpoints 1 to 15
 
@@ -869,8 +887,20 @@ static const usb_class_driver_t my_driver = {
     .configured = my_configured,                // open endpoints with usb_endpoint_open()
     .control_request = my_control_request,      // class requests; reply via usb_control.h
     .ms_compatible_id = NULL,                   // or "WINNCM" etc. if Windows needs the hint
+    .detach_begin = NULL,                       // optional: tell the host before a disconnect
+    .detach_pending = NULL,                     // optional: true until the host has heard it
 };
 ```
+
+`detach_begin()` and `detach_pending()` run in thread context during
+`usb_device_orderly_disconnect()`. The first queues the goodbye (by
+`usb_endpoint_request_service()`, like any thread-side change) and sets a
+flag the driver checks, so that nothing raises the state again until
+`configured(false)`, where the flag is cleared. The second is polled every
+millisecond; return true while the host has yet to collect the notification
+(`usb_endpoint_in_is_idle()` on the interrupt endpoint is the test) or
+while any courtesy dwell lasts. Return false once not configured: a bus
+reset during the wait ends it. See the CDC and NCM drivers.
 
 and register an instance with `usb_class_register(&my_driver, &instance)`
 before `usb_device_init()`. The HID driver (`hid/usb_hid.c`) is the short

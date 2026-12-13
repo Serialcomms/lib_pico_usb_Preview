@@ -263,6 +263,7 @@ static void cdc_configured(void *instance, bool configured) {
     usb_cdc_t *cdc = instance;
 
     cdc->configured = false;
+    cdc->detaching = false;
     cdc->line_state = 0;
     cdc->notification_ep = NULL;
     cdc->in_ep = NULL;
@@ -421,6 +422,36 @@ static void cdc_suspended(void *instance, bool suspended) {
     cdc->suspended = suspended;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Orderly disconnect                                                        */
+/* ------------------------------------------------------------------------- */
+
+/* Drop DCD and DSR, as a modem losing carrier would, whatever DTR or the
+ * application say. A terminal on the host sees the line hang up. */
+static void cdc_detach_begin(void *instance) {
+    usb_cdc_t *cdc = instance;
+
+    cdc->detaching = true;
+    usb_endpoint_memory_barrier();
+    usb_cdc_set_serial_state(cdc, 0);
+}
+
+/* Until the host has taken a SERIAL_STATE with both signals off: sent (the
+ * same state-against-last-sent test as notification_in_ready()) and
+ * collected (the endpoint idle again) */
+static bool cdc_detach_pending(void *instance, uint32_t elapsed_ms) {
+    (void) elapsed_ms;
+    usb_cdc_t *cdc = instance;
+    usb_endpoint_t *ep = cdc->notification_ep;  /* read once: the interrupt may clear it */
+
+    if (ep == NULL || !cdc->configured) {
+        return false;
+    }
+
+    return cdc->serial_state_sent != 0 || cdc->serial_state != cdc->serial_state_sent
+        || !usb_endpoint_in_is_idle(ep);
+}
+
 static const usb_class_driver_t cdc_class_driver = {
     .name = "CDC/ACM",
     .interface_count = 2,
@@ -428,6 +459,8 @@ static const usb_class_driver_t cdc_class_driver = {
     .configured = cdc_configured,
     .control_request = cdc_control_request,
     .suspended = cdc_suspended,
+    .detach_begin = cdc_detach_begin,
+    .detach_pending = cdc_detach_pending,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -618,10 +651,23 @@ bool usb_cdc_write_flush(usb_cdc_t *cdc, uint32_t timeout_ms) {
 
 /* --- modem signals --- */
 
+/* During an orderly disconnect only "all off" is accepted. The second look
+ * at detaching catches cdc_detach_begin() on the other core landing between
+ * the first look and the store. */
+static void serial_state_store(usb_cdc_t *cdc, uint8_t state) {
+    cdc->serial_state = cdc->detaching ? 0 : state;
+    usb_endpoint_memory_barrier();
+
+    if (cdc->detaching) {
+        cdc->serial_state = 0;
+    }
+}
+
 void usb_cdc_set_serial_state(usb_cdc_t *cdc, uint8_t state) {
     usb_endpoint_t *ep = cdc->notification_ep;  /* read once: the interrupt may clear it */
 
-    cdc->serial_state = state;
+    serial_state_store(cdc, state);
+    state = cdc->serial_state;
 
     if (ep == NULL || !cdc->configured || state == cdc->serial_state_sent) {
         return;

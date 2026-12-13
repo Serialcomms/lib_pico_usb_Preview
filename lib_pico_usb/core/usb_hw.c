@@ -64,6 +64,7 @@ void usb_lock_exit(uint32_t state) {
 
 #define USB_HW_INTERRUPTS_ENABLED ( \
     USB_INTS_BUFF_STATUS_BITS | \
+    USB_INTS_TRANS_COMPLETE_BITS | \
     USB_INTS_BUS_RESET_BITS | \
     USB_INTS_SETUP_REQ_BITS | \
     USB_INTS_DEV_SUSPEND_BITS | \
