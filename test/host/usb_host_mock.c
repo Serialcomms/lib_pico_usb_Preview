@@ -34,6 +34,7 @@ static struct {
     uint32_t status_in_acked;       /* control status stages the host has seen */
     sim_reboot_t reboot;
     sim_wait_hook_t wait_hook;
+    uint32_t transactions_completed;    /* TRANS_COMPLETE raised */
 } sim;
 
 /* ------------------------------------------------------------------------- */
@@ -175,6 +176,7 @@ static uint32_t pending_interrupts(void) {
     uint32_t status = usb_hw->sie_status;
     uint32_t intr = 0;
 
+    if (status & USB_SIE_STATUS_TRANS_COMPLETE_BITS) intr |= USB_INTS_TRANS_COMPLETE_BITS;
     if (status & USB_SIE_STATUS_SETUP_REC_BITS)    intr |= USB_INTS_SETUP_REQ_BITS;
     if (status & USB_SIE_STATUS_BUS_RESET_BITS)    intr |= USB_INTS_BUS_RESET_BITS;
     if (status & USB_SIE_STATUS_SUSPENDED_BITS)    intr |= USB_INTS_DEV_SUSPEND_BITS;
@@ -345,8 +347,19 @@ static bool check_toggle(uint8_t number, bool in, uint16_t control) {
     return true;
 }
 
-static void complete_buffer(uint8_t number, bool in) {
+/* As the SIE: BUFF_STATUS for every buffer, TRANS_COMPLETE as well for a
+ * buffer armed with LAST_BUFF */
+static void complete_buffer(uint8_t number, bool in, uint16_t value) {
     usb_hw->buf_status |= 1u << (number * 2 + (in ? 0 : 1));
+
+    if (value & USB_BUF_LAST) {
+        usb_hw->sie_status |= USB_SIE_STATUS_TRANS_COMPLETE_BITS;
+        sim.transactions_completed++;
+    }
+}
+
+uint32_t sim_transactions_completed(void) {
+    return sim.transactions_completed;
 }
 
 /* Take one packet from an IN endpoint, as the host does with an IN token */
@@ -386,7 +399,7 @@ static sim_result_t in_token(uint8_t number, uint8_t *packet, uint16_t *len) {
     /* Sent: the SIE clears AVAILABLE and FULL */
     *control = (uint16_t) (value & ~(USB_BUF_AVAILABLE | USB_BUF_FULL));
     advance_buffer(number, true, buffer);
-    complete_buffer(number, true);
+    complete_buffer(number, true, value);
 
     return SIM_OK;
 }
@@ -430,7 +443,7 @@ static sim_result_t out_token(uint8_t number, const uint8_t *packet, uint16_t le
     /* Received: LEN becomes the byte count, FULL set, AVAILABLE cleared */
     *control = (uint16_t) ((value & ~(USB_BUF_LEN_MASK | USB_BUF_AVAILABLE)) | len | USB_BUF_FULL);
     advance_buffer(number, false, buffer);
-    complete_buffer(number, false);
+    complete_buffer(number, false, value);
 
     return SIM_OK;
 }
@@ -657,6 +670,19 @@ sim_result_t sim_control(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValu
     }
 
     return status_in_stage();
+}
+
+/* SETUP alone, with no data or status stage: a host that abandons the
+ * request, or a test that wants to look before the status stage */
+sim_result_t sim_setup_only(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex,
+                            uint16_t wLength) {
+    if (!sim_pullup_on()) {
+        return SIM_NO_DEVICE;
+    }
+
+    send_setup(bmRequestType, bRequest, wValue, wIndex, wLength);
+
+    return ep0_stalled() ? SIM_STALL : SIM_OK;
 }
 
 sim_result_t sim_get_descriptor(uint8_t type, uint8_t index, uint16_t wLength, uint8_t *reply, uint16_t reply_max,

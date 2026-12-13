@@ -95,6 +95,10 @@ sim_result_t sim_control(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValu
                          const uint8_t *data, uint16_t wLength, uint8_t *reply, uint16_t reply_max,
                          uint16_t *reply_len);
 
+/* SETUP only: no data or status stage follows */
+sim_result_t sim_setup_only(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex,
+                            uint16_t wLength);
+
 /* Convenience wrappers */
 sim_result_t sim_get_descriptor(uint8_t type, uint8_t index, uint16_t wLength, uint8_t *reply, uint16_t reply_max,
                                 uint16_t *reply_len);
@@ -132,6 +136,7 @@ void sim_interrupt_forced(void);
 
 /* Counters for assertions */
 uint32_t sim_zero_length_packets_received(void);
+uint32_t sim_transactions_completed(void);  /* LAST_BUFF packets, so TRANS_COMPLETE raised */
 uint8_t sim_device_address(void);
 
 #endif /* USB_HOST_MOCK_H */

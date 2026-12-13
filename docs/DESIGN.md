@@ -89,8 +89,23 @@ hardware clears the stall on the next SETUP.
 
 `usb_control_send()` clamps the reply to `wLength`, splits it into 64 byte
 packets, and appends a zero-length packet when the reply is shorter than
-`wLength` and a multiple of 64 bytes. `SET_ADDRESS` is applied only after
-its status stage has been acknowledged.
+`wLength` and a multiple of 64 bytes.
+
+`SET_ADDRESS`, and a reboot asked for with
+`usb_device_reboot_after_status()`, take effect only once the host has its
+answer. Their status packet is armed with `LAST_BUFF`, so the SIE raises
+`TRANS_COMPLETE` as it goes and the follow-up runs from that interrupt. No
+other packet is marked, so ordinary status stages carry no check for it. A
+status IN requested from inside a handler is armed when the handler
+returns, since the handler may ask for the reboot after acknowledging and a
+buffer cannot be changed once armed. A new SETUP before the status stage
+completes cancels a pending address (USB 2.0 section 9.4.6).
+
+The interrupt handler tests `BUFF_STATUS` alone on the per-packet path.
+Everything else (`TRANS_COMPLETE`, SETUP, bus reset, suspend, resume, SOF,
+error counters) sits behind one mask test in an out-of-line function,
+`TRANS_COMPLETE` first so the address is in place before any SETUP latched
+in the same interrupt is handled.
 
 ## Endpoints 1 to 15
 

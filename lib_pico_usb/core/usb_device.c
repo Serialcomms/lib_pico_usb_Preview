@@ -287,14 +287,33 @@ static void handle_sof(void) {
     }
 }
 
-void usb_device_irq_handler(void) {
-    uint32_t ints = usb_hw->ints;
+/* Everything but BUFF_STATUS: at most once per control transfer, bus event
+ * or frame, never once per data packet */
+#define USB_INTS_RARE ( \
+    USB_INTS_TRANS_COMPLETE_BITS | USB_INTS_SETUP_REQ_BITS | USB_INTS_BUS_RESET_BITS | \
+    USB_INTS_DEV_SUSPEND_BITS | USB_INTS_DEV_RESUME_FROM_HOST_BITS | USB_INTS_DEV_SOF_BITS | \
+    USB_INTS_RARE_ERRORS)
 
-    /* Thread code forces BUFF_STATUS to get our attention; the real buffer
-     * status bits are read inside handle_buffer_status() */
-    if (ints & USB_INTS_BUFF_STATUS_BITS) {
-        usb_hw_clear->intf = USB_INTF_BUFF_STATUS_BITS;
-        handle_buffer_status();
+#if PICO_USB_COUNT_ERRORS
+#define USB_INTS_RARE_ERRORS USB_INTS_ERROR_ALL
+#else
+#define USB_INTS_RARE_ERRORS 0
+#endif
+
+static void handle_transaction_complete(void) {
+    usb_hw_clear->sie_status = USB_SIE_STATUS_TRANS_COMPLETE_BITS;
+    usb_control_handle_transaction_complete();
+}
+
+/* Out of line, so the per-packet path stays short.
+ *
+ * TRANS_COMPLETE first: it belongs to the status packet that came before
+ * any SETUP or bus reset latched in the same interrupt, and the new
+ * address must be in place before the next request (the host allows the
+ * device 2 ms, USB 2.0 section 9.2.6.3). */
+static __attribute__((noinline)) void handle_rare_events(uint32_t ints) {
+    if (ints & USB_INTS_TRANS_COMPLETE_BITS) {
+        handle_transaction_complete();
     }
 
     if (ints & USB_INTS_SETUP_REQ_BITS) {
@@ -322,6 +341,21 @@ void usb_device_irq_handler(void) {
         handle_errors(ints);
     }
 #endif
+}
+
+void usb_device_irq_handler(void) {
+    uint32_t ints = usb_hw->ints;
+
+    /* Thread code forces BUFF_STATUS to get our attention; the real buffer
+     * status bits are read inside handle_buffer_status() */
+    if (ints & USB_INTS_BUFF_STATUS_BITS) {
+        usb_hw_clear->intf = USB_INTF_BUFF_STATUS_BITS;
+        handle_buffer_status();
+    }
+
+    if (ints & USB_INTS_RARE) {
+        handle_rare_events(ints);
+    }
 
     handle_disconnect_request();
     usb_endpoint_run_requests();

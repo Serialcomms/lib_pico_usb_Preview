@@ -381,6 +381,52 @@ TEST(test_set_address_applies_after_status) {
     CHECK_EQ(usb_device_get_address(), 7);
 }
 
+/* The status IN of SET_ADDRESS is the one packet armed LAST_BUFF; the
+ * address changes on the TRANS_COMPLETE it raises, not before */
+TEST(test_set_address_applies_on_transaction_complete) {
+    uint8_t packet[8];
+    uint16_t len;
+
+    bring_up_device();
+    sim_bus_reset();
+
+    CHECK_EQ(sim_setup_only(0x00, USB_REQUEST_SET_ADDRESS, 7, 0, 0), SIM_OK);
+    CHECK(usb_dpram->ep_buf_ctrl[0].in & USB_BUF_LAST);
+    CHECK_EQ(sim_device_address(), 0);
+    CHECK_EQ(sim_transactions_completed(), 0);
+
+    CHECK_EQ(sim_in_poll(0, packet, &len), SIM_OK);     /* the host takes the status packet */
+    CHECK_EQ(len, 0);
+    CHECK_EQ(sim_transactions_completed(), 1);
+    CHECK_EQ(sim_device_address(), 7);
+    CHECK_EQ(usb_device_get_address(), 7);
+}
+
+/* USB 2.0 section 9.4.6: no completed status stage, no new address */
+TEST(test_abandoned_set_address_does_not_take_effect) {
+    bring_up_device();
+    sim_bus_reset();
+
+    CHECK_EQ(sim_setup_only(0x00, USB_REQUEST_SET_ADDRESS, 9, 0, 0), SIM_OK);
+    CHECK_EQ(sim_get_descriptor(USB_DESCRIPTOR_TYPE_DEVICE, 0, 18, reply, sizeof(reply), &reply_len), SIM_OK);
+
+    CHECK_EQ(sim_device_address(), 0);
+    CHECK_EQ(usb_device_get_address(), 0);
+    CHECK_EQ(sim_transactions_completed(), 0);
+}
+
+/* Nothing else is marked: ordinary status stages raise no TRANS_COMPLETE */
+TEST(test_only_set_address_raises_transaction_complete) {
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK_EQ(sim_transactions_completed(), 1);
+
+    CHECK_EQ(sim_control(0x21, USB_CDC_REQUEST_SET_CONTROL_LINE_STATE, 1, CDC_COMM_INTERFACE, NULL, 0, NULL, 0, NULL),
+             SIM_OK);
+    CHECK_EQ(sim_get_descriptor(USB_DESCRIPTOR_TYPE_DEVICE, 0, 18, reply, sizeof(reply), &reply_len), SIM_OK);
+    CHECK_EQ(sim_transactions_completed(), 1);
+}
+
 static uint16_t walk_configuration(const uint8_t *desc, uint16_t total, int *interfaces, int *endpoints, int *iads) {
     uint16_t offset = 0;
 
@@ -1330,6 +1376,7 @@ TEST(test_cdc_1200_baud_reboots_after_the_status_stage) {
     CHECK(sim_reboot()->to_bootsel);
     CHECK(!sim_reboot()->pullup_on);
     CHECK_EQ(sim_reboot()->status_in_acked, acked + 1);
+    CHECK_EQ(sim_transactions_completed(), 2);  /* SET_ADDRESS, then this one */
     CHECK_EQ(sim_reboot()->waited_ms, PICO_USB_REBOOT_DISCONNECT_MS);
 }
 
@@ -6497,6 +6544,9 @@ TEST(test_http_stats_follow_the_route) {
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
+    run_test_set_address_applies_on_transaction_complete();
+    run_test_abandoned_set_address_does_not_take_effect();
+    run_test_only_set_address_raises_transaction_complete();
     run_test_configuration_descriptor();
     run_test_string_descriptors();
     run_test_configuration_and_status();
