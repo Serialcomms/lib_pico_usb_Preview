@@ -518,6 +518,11 @@ while (true) {
   10 KB more RAM: one 4 KB input and one 2 KB output buffer, besides the
   console rings. Linked together with the client, mbedTLS is counted once.
 
-`ncm_http` builds with it: `-DHTTP_CONSOLE=ssh -DSSH_PASSWORD=...`
-(`-DSSH_USER`, default `pico`). Only the password's SHA-256 goes into the
-firmware, and the stack is raised to 4 KB.
+`usb_ncm_sshd_logout()` ends the session from the device side, as a
+shell's exit would: remaining output, exit status 0, then the close.
+
+`examples/ssh_server` is the console on its own, with board, network and
+SSH information ([EXAMPLES.md](EXAMPLES.md#8-ssh_server)). `ncm_http`
+builds with it too: `-DHTTP_CONSOLE=ssh -DSSH_PASSWORD=...` (`-DSSH_USER`,
+default `pico`). Only the password's SHA-256 goes into the firmware, and
+the stack is raised to 4 KB.

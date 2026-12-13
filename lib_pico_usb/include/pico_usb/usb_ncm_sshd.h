@@ -128,6 +128,12 @@ void usb_ncm_sshd_poll(void);
 /* A logged-in client has a shell open */
 bool usb_ncm_sshd_connected(void);
 
+/* End the session from the device side, as a shell's exit would: the next
+ * poll sends what output it can, then exit status 0, and closes. The
+ * client exits normally. Safe from anywhere; does nothing without a
+ * session. */
+void usb_ncm_sshd_logout(void);
+
 /* Queue output; returns how much was taken. Never blocks. */
 uint32_t usb_ncm_sshd_write(const uint8_t *data, uint32_t len);
 

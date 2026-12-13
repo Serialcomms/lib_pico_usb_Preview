@@ -271,6 +271,12 @@ static void console_echo(void) {
     while ((c = usb_ncm_sshd_read_char()) >= 0) {
         if (c == '\r' || c == '\n') {
             line[line_len] = '\0';
+            if (strcmp(line, "LOGOUT") == 0) {
+                console_print("\r\nbye\r\n");
+                usb_ncm_sshd_logout();
+                line_len = 0;
+                continue;
+            }
             if (strcmp(line, "FLOOD") == 0) {
                 console_print("\r\n");
                 flood_next = 0;

@@ -22,6 +22,7 @@ Contents:
 5. [ncm_http](#5-ncm_http)
 6. [ncm_iperf](#6-ncm_iperf)
 7. [ssh_client](#7-ssh_client)
+8. [ssh_server](#8-ssh_server)
 
 ---
 
@@ -156,3 +157,51 @@ console at boot, without echo; it is not in the firmware.
 Tested on RP2040 and RP2350 against OpenSSH: exec, a 5000-line command,
 wrong password refused, and an interactive shell.
 
+## 8. ssh_server
+
+The device as a USB network adapter with an SSH console and nothing else:
+DHCP from the host, mDNS for the name, and `pico_usb_ncm_sshd` for the
+session ([USING.md](USING.md#13-ssh-console-server)). No HTTP server and no
+serial port.
+
+```sh
+cd examples/ssh_server
+cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1 -DSSH_PASSWORD=...
+cmake --build build
+ssh pico@rp2350.local
+```
+
+After login the banner gives the firmware version, the board's unique id
+and the SSH session's details; single keys show more:
+
+| Key | Shows or does |
+|---|---|
+| `b` | Board: chip and revision, core, clock, flash and RAM use, main stack, die temperature, uptime, last reset, firmware and SDK versions |
+| `n` | Network: link, device MAC, address, netmask, gateway, DNS, lease age, hostname, mDNS name, frame counters |
+| `s` | SSH: login, host key fingerprint, key exchange and its time, cipher and MAC, session length, counters |
+| `u` | USB: configured state and address, interrupt core, controller counters |
+| `r`, `B` | Reboot, or reboot into BOOTSEL; the host sees the link go down first |
+| `q` | Log out from the device side; the client exits with status 0 |
+| `h` | Help |
+
+* **First boot.** Creates the host key and stores it in flash. Compare the
+  fingerprint the client shows on first connection with `s`.
+* **LED.** Dark without a link, blinking while waiting for an address,
+  steady once addressed, with a short dark pulse each second while someone
+  is logged in.
+* **mDNS.** `_ssh._tcp` is advertised too, so a Bonjour browser lists the
+  device. A name already taken on the network becomes the name with the
+  last four digits of the board id.
+
+Configure-time options:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `SSH_PASSWORD` | none | Required; only its SHA-256 is built in |
+| `SSH_USER` | `pico` | Login name |
+| `MDNS_NAME` | `rp2040` / `rp2350` | mDNS name, one label without `.local`; empty leaves mDNS out |
+| `UF2_VERSION` | `V01` | Suffix of the `.uf2` copy, also shown on the banner |
+| `DEVICE_VERSION` | `0x0100` | USB `bcdDevice`; bump to get past a failure Windows has cached |
+
+Size: 181 KB of flash and 93 KB of RAM on RP2040, 166 KB and 94 KB on
+RP2350.

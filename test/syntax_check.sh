@@ -282,6 +282,16 @@ check_chip() {
             # above.
             # ssh_client uses static addressing, which changes the lwIP
             # configuration structure it fills in
+            # ssh_server is given what its CMakeLists.txt passes
+            */ssh_server/*.c)
+                [ -n "$SSH_SOURCES" ] || continue
+                example_defines="-DPICO_USB_NCM_LWIP_ADDRESSING=2"
+                example_defines="$example_defines -DPICO_USB_NCM_LWIPOPTS_EXTRA=\"sshd_lwipopts.h\""
+                example_defines="$example_defines -I$HERE/../examples/ssh_server"
+                example_defines="$example_defines -DSSH_SERVER_MDNS=1 -DMDNS_NAME=\"rp2350\""
+                example_defines="$example_defines -DSSH_USER=\"pico\" -DSSH_PASSWORD_SHA256=0x01,0x02"
+                example_defines="$example_defines -DUF2_VERSION=\"V01\" -DDEVICE_VERSION=0x0100"
+                ;;
             */ssh_client/*.c)
                 [ -n "$SSH_SOURCES" ] || continue
                 example_defines="-DPICO_USB_NCM_LWIP_ADDRESSING=0"

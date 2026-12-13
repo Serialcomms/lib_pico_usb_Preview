@@ -276,7 +276,7 @@ lib_pico_usb/
   lwip/                 lwIP netif glue, DHCP client, lwipopts.h
   telnet/               stdio over TCP: telnet or raw
   ssh/                  SSH-2 client (mbedTLS)
-examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf, ssh_client
+examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf, ssh_client, ssh_server
 test/                   syntax_check.sh and the host test suite
 docs/                   see Documentation above
 ```

@@ -94,7 +94,8 @@ lines of output through the 4 KB ring and the client's window; 3000 bytes
 of input through the 256-byte window; the `@libssh.org` key exchange name
 and strict KEX; three wrong passwords disconnecting, each delayed; a
 second connection refused while one is open; a silent client dropped at
-the login grace time; no protocol errors; AddressSanitizer and UBSan clean.
+the login grace time; a logout from the device side ending with exit
+status 0; no protocol errors; AddressSanitizer and UBSan clean.
 The run uses shorter limits than the defaults (5 s grace, 0.5 s per
 failure).
 

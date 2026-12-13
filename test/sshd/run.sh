@@ -135,6 +135,14 @@ LONG=$(head -c 3000 /dev/zero | tr '\0' x)
 STRICT=yes session "$LONG"
 grep -q "ECHO: XXXX" "$WORK/session.out" && pass "3000 bytes of input through a 256-byte window" || fail "long input" "$WORK/session.out"
 
+echo "== logout from the device side"
+printf 'LOGOUT\r' | timeout 10 sshpass -p secret ssh $SSH_OPTS -o StrictHostKeyChecking=yes -tt pico@192.168.77.2 \
+    > "$WORK/logout.out" 2>&1
+LOGOUT_STATUS=$?
+grep -q "bye" "$WORK/logout.out" && [ "$LOGOUT_STATUS" = 0 ] \
+    && pass "usb_ncm_sshd_logout(): output delivered, ssh exits with status 0" \
+    || fail "logout (ssh exit $LOGOUT_STATUS)" "$WORK/logout.out"
+
 echo "== key exchange name and strict KEX"
 sshpass -p secret ssh $SSH_OPTS -o StrictHostKeyChecking=yes -o KexAlgorithms=curve25519-sha256@libssh.org \
     -vvv -tt pico@192.168.77.2 < /dev/null > "$WORK/libssh.out" 2>&1 &

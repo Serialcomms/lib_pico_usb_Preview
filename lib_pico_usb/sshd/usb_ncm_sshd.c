@@ -202,6 +202,7 @@ static struct {
     usb_ring_buffer_t tx;
     usb_ring_buffer_t rx;
     volatile bool session_open;
+    volatile bool logout_requested;     /* usb_ncm_sshd_logout(), from anywhere */
     usb_ncm_sshd_stats_t stats;
 } server;
 
@@ -1386,6 +1387,54 @@ static void send_console_output(void) {
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* Logout                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/* exit-status 0, then EOF and CLOSE (RFC 4254 sections 5.3 and 6.10): the
+ * client ends as it would after a shell's exit, with status 0 */
+static void send_session_end(void) {
+    uint8_t buf[32];
+    sshd_wbuf_t w;
+
+    sshd_w_init(&w, buf, sizeof buf);
+    sshd_w_u8(&w, MSG_CHANNEL_REQUEST);
+    sshd_w_u32(&w, conn.remote_channel);
+    sshd_w_cstr(&w, "exit-status");
+    sshd_w_u8(&w, 0);               /* no reply wanted */
+    sshd_w_u32(&w, 0);
+    (void) send_payload(&w);
+
+    sshd_w_init(&w, buf, sizeof buf);
+    sshd_w_u8(&w, MSG_CHANNEL_EOF);
+    sshd_w_u32(&w, conn.remote_channel);
+    (void) send_payload(&w);
+
+    sshd_w_init(&w, buf, sizeof buf);
+    sshd_w_u8(&w, MSG_CHANNEL_CLOSE);
+    sshd_w_u32(&w, conn.remote_channel);
+    (void) send_payload(&w);
+    conn.close_sent = true;
+}
+
+/* What output the window and buffer allow goes first, then the end */
+static void logout_poll(void) {
+    if (!server.logout_requested) {
+        return;
+    }
+
+    server.logout_requested = false;
+
+    if (conn.stage != STAGE_OPEN || conn.closing) {
+        return;
+    }
+
+    send_console_output();
+    send_session_end();
+    conn.closing = true;
+    server.session_open = false;
+}
+
 /* Reopen the window once the application has read half the ring */
 static void adjust_local_window(void) {
     uint32_t free_bytes = console_rx_free();
@@ -1559,6 +1608,7 @@ static void connection_poll(void) {
     if (conn.stage == STAGE_OPEN && !conn.closing) {
         adjust_local_window();
         send_console_output();
+        logout_poll();
     }
 
     flush_output();
@@ -1615,6 +1665,10 @@ bool usb_ncm_sshd_init(const usb_ncm_sshd_config_t *config) {
 
 bool usb_ncm_sshd_connected(void) {
     return server.session_open;
+}
+
+void usb_ncm_sshd_logout(void) {
+    server.logout_requested = true;
 }
 
 /* Before a session the ring keeps the newest output, for replay after
