@@ -7952,6 +7952,38 @@ TEST(test_msc_init_fails_without_a_context) {
     CHECK(!usb_msc_init(&msc, &msc_config));
 }
 
+/* The device's own block access, with the disk ejected: through the same
+ * cache, back in flash on flush, and seen by the host once inserted */
+TEST(test_msc_flash_block_access) {
+    static uint8_t data[BLOCK];
+    static uint8_t back[BLOCK];
+    usb_msc_medium_t medium;
+
+    bring_up_flash_disk();
+    fill_pattern(data, sizeof data, 0x47);
+    CHECK(usb_msc_eject(&msc));
+
+    CHECK(usb_msc_flash_write_block(&flash_disk, 300, data));
+    CHECK(usb_msc_flash_read_block(&flash_disk, 300, back));
+    CHECK(memcmp(back, data, BLOCK) == 0);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 300 * BLOCK)[0] == 0xFF);
+
+    /* another sector writes the first back */
+    CHECK(usb_msc_flash_write_block(&flash_disk, 310, data));
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 300 * BLOCK), data, BLOCK) == 0);
+    CHECK(usb_msc_flash_flush(&flash_disk));
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 310 * BLOCK), data, BLOCK) == 0);
+
+    CHECK(!usb_msc_flash_read_block(&flash_disk, PICO_USB_MSC_FLASH_SIZE / BLOCK, back));
+    CHECK(!usb_msc_flash_write_block(&flash_disk, PICO_USB_MSC_FLASH_SIZE / BLOCK, data));
+
+    usb_msc_flash_medium(&flash_disk, &medium);
+    usb_msc_insert(&msc, &medium);
+    CHECK_EQ(scsi_test_unit_ready().status, 1);         /* medium changed */
+    CHECK_EQ(scsi_read(310, 1).status, 0);
+    CHECK(memcmp(bot_data, data, BLOCK) == 0);
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -8145,6 +8177,7 @@ int main(void) {
     run_test_msc_idle_write_back_while_suspended();
     run_test_msc_uses_the_context_it_is_given();
     run_test_msc_init_fails_without_a_context();
+    run_test_msc_flash_block_access();
 
     printf("\n%d checks, %d failed\n", checks_run, checks_failed);
 

@@ -620,6 +620,10 @@ usb_device_init(&device_config);
   ATTENTION. A host eject (START STOP UNIT) can be undone by the host; an
   application eject cannot. `usb_msc_flash_format()` writes an empty
   FAT12 file system on an ejected disk.
+* **Device access.** `usb_msc_flash_read_block()`, `_write_block()` and
+  `_flush()` give the device itself the disk's blocks, through the same
+  cache, with the disk ejected from the host. A file system on top is a
+  separate library, `lib_pico_fat12`.
 * **Contexts.** The protocol runs in the USB interrupt and the medium's
   work in the async context. `usb_msc_sync()`, eject, insert, write
   protect and format are thread context, on either core; the first four

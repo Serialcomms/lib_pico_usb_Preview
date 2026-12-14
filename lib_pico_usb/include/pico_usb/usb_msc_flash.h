@@ -85,6 +85,17 @@ void usb_msc_flash_medium(usb_msc_flash_t *disk, usb_msc_medium_t *medium);
  * the disk ejected (usb_msc_eject()). */
 bool usb_msc_flash_format(usb_msc_flash_t *disk);
 
+/* Block access for the device's own use - a file system, say - through
+ * the same sector cache the host's writes use. Thread context, with the
+ * disk out of the host's hands (usb_msc_eject()), or never inserted: the
+ * host and the device must not write it at the same time, and the host
+ * caches what it has read. read_block() and write_block() move one 512
+ * byte block; flush() writes the cached sector back. Each returns false
+ * on a bad block number or a failed write-back. */
+bool usb_msc_flash_read_block(usb_msc_flash_t *disk, uint32_t lba, uint8_t *buf);
+bool usb_msc_flash_write_block(usb_msc_flash_t *disk, uint32_t lba, const uint8_t *data);
+bool usb_msc_flash_flush(usb_msc_flash_t *disk);
+
 /* Formatted by usb_msc_flash_init() because it was blank */
 bool usb_msc_flash_was_formatted(const usb_msc_flash_t *disk);
 

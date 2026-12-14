@@ -491,6 +491,45 @@ bool usb_msc_flash_format(usb_msc_flash_t *disk) {
     return format_fat12(disk);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Block access from the device itself                                       */
+/* ------------------------------------------------------------------------- */
+
+static bool block_valid(const usb_msc_flash_t *disk, uint32_t lba) {
+    return disk->size != 0 && lba < disk->size / USB_MSC_BLOCK_SIZE;
+}
+
+bool usb_msc_flash_read_block(usb_msc_flash_t *disk, uint32_t lba, uint8_t *buf) {
+    if (!block_valid(disk, lba)) {
+        return false;
+    }
+
+    return flash_read(disk, lba, 0, buf, USB_MSC_BLOCK_SIZE);
+}
+
+/* The sector goes through the cache, as a host write does: the old one is
+ * written back first if it was dirty */
+bool usb_msc_flash_write_block(usb_msc_flash_t *disk, uint32_t lba, const uint8_t *data) {
+    int32_t sector = sector_of(lba, 0);
+
+    if (!block_valid(disk, lba)) {
+        return false;
+    }
+
+    if (sector != disk->cached_sector) {
+        if (!write_back(disk)) {
+            return false;
+        }
+        load_sector(disk, sector);
+    }
+
+    return flash_write(disk, lba, 0, data, USB_MSC_BLOCK_SIZE) == USB_MSC_IO_DONE;
+}
+
+bool usb_msc_flash_flush(usb_msc_flash_t *disk) {
+    return write_back(disk);
+}
+
 bool usb_msc_flash_was_formatted(const usb_msc_flash_t *disk) {
     return disk->formatted;
 }
