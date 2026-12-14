@@ -421,9 +421,9 @@
 /* Volume label given by that format, at most 11 characters: the chip */
 #ifndef PICO_USB_MSC_FLASH_LABEL
 #if defined(PICO_RP2040) && PICO_RP2040
-#define PICO_USB_MSC_FLASH_LABEL            "RP2040"
+#define PICO_USB_MSC_FLASH_LABEL            "RP2040-DISK"
 #else
-#define PICO_USB_MSC_FLASH_LABEL            "RP2350"
+#define PICO_USB_MSC_FLASH_LABEL            "RP2350-DISK"
 #endif
 #endif
 
