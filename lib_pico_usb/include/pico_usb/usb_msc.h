@@ -103,7 +103,7 @@ struct usb_msc {
     usb_endpoint_t *volatile out_ep;
 
     /* Command in progress: interrupt only */
-    uint8_t phase;
+    volatile uint8_t phase;             /* read by the thread during a disconnect */
     uint32_t tag;
     uint32_t host_length;               /* dCBWDataTransferLength */
     uint32_t done;                      /* data bytes moved so far */
@@ -131,6 +131,7 @@ struct usb_msc {
     volatile bool flush_failed;
     volatile uint32_t last_write_us;
     volatile bool ejected_by_host;
+    volatile bool detaching;            /* orderly disconnect under way */
 
     usb_msc_stats_t stats;
 };
@@ -150,6 +151,15 @@ bool usb_msc_eject(usb_msc_t *msc);
 
 bool usb_msc_present(const usb_msc_t *msc);
 
+/* Write-protect the medium, or allow writes again: the host sees the
+ * write-protect bit and WRITE fails with DATA PROTECT. The host is told the
+ * medium changed so that it notices; unmount it on the host first, as a
+ * file system mounted for writing does not expect writes to start failing.
+ * Writes back what is held. Thread context. Returns false if writing back
+ * failed. */
+bool usb_msc_set_read_only(usb_msc_t *msc, bool read_only);
+bool usb_msc_read_only(const usb_msc_t *msc);
+
 /* The host ejected the medium (START STOP UNIT). It stays out until
  * usb_msc_insert() or the host loads it again. */
 bool usb_msc_ejected_by_host(const usb_msc_t *msc);
@@ -159,9 +169,14 @@ bool usb_msc_ejected_by_host(const usb_msc_t *msc);
 void usb_msc_task(usb_msc_t *msc);
 
 /* Write back everything now, before a reboot or power-down. Thread
- * context. Returns false if writing back failed. usb_device_reboot() does
- * this itself, as part of its orderly disconnect, when called from thread
- * context while configured. */
+ * context. Returns false if writing back failed.
+ *
+ * usb_device_reboot() and usb_device_orderly_disconnect() do this as part
+ * of the orderly disconnect when called from thread context while
+ * configured: commands that need the medium answer NOT READY from then on,
+ * the one in progress is let finish, and the cache is written back, all
+ * within PICO_USB_DETACH_TIMEOUT_MS. Not configured (no host, or
+ * suspended), there is no orderly disconnect: call this first. */
 bool usb_msc_sync(usb_msc_t *msc);
 
 const usb_msc_stats_t *usb_msc_get_stats(const usb_msc_t *msc);

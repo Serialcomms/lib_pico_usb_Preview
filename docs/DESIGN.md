@@ -856,6 +856,19 @@ The idle write-back, `PICO_USB_MSC_IDLE_FLUSH_MS` after the last write, is
 what bounds the loss if the cable is pulled; macOS and Windows sync, and
 the caching page reports WCE so that hosts which read it do too.
 
+### Orderly disconnect
+
+BOT has no interrupt endpoint, so unlike CDC and NCM there is no goodbye
+to deliver: the host learns of a missing medium only from a command it
+sends. The orderly disconnect therefore aims at losing nothing.
+`detach_begin()` makes every medium command answer NOT READY, so nothing
+new reaches the cache. `detach_pending()` runs `usb_msc_task()` - a WRITE
+in progress may be holding a packet for it - writes the cache back, and
+stays true until no command is between its CBW and its collected CSW. The
+write-back happens on every poll rather than once at the end, because a
+host that stops mid-command keeps the wait going to its timeout, and an
+earlier command's data must not wait with it.
+
 ### Format
 
 A blank disk (first block all 0xFF) is formatted FAT12 at start-up: no

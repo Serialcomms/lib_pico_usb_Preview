@@ -292,6 +292,7 @@ tells the host each function is going before the pull-up drops:
 |---|---|---|
 | CDC | `SERIAL_STATE` with DCD and DSR off | the host has taken it |
 | NCM | `NETWORK_CONNECTION` link down | the host has taken it, then the data interface is deselected or `PICO_USB_NCM_DETACH_LINK_MS` (500 ms) has passed |
+| MSC | commands needing the medium answer NOT READY (medium not present) | the command in progress has its CSW collected, and the cache is written back |
 
 The host's terminal sees the line hang up and its network manager takes
 the interface down, rather than either finding the device gone
@@ -302,8 +303,15 @@ host raising DTR. The wait is capped at `PICO_USB_DETACH_TIMEOUT_MS`
 after a link loss, an NCM reboot takes about 1.1 s; against one that
 deselects it, or for a CDC-only device, about 0.6 s.
 
+Bulk-Only Transport has no way to notify the host, so MSC's goodbye is
+seen only by a command the host sends during the wait; what matters is
+that nothing written is lost. The cache is written back on every poll, so
+a host that stops half-way through a command delays the reboot to the
+timeout without costing earlier writes.
+
 There is nobody to tell, and the goodbyes are skipped, before enumeration
-and while suspended. There is no way to wait for the answer from an
+and while suspended. A mass storage cache is then not written back by the
+disconnect: call `usb_msc_sync()` first, as `examples/msc_flash` does. There is no way to wait for the answer from an
 interrupt handler, so a reboot from one is a plain disconnect; that
 includes `usb_device_reboot_after_status()` below. Do not call either with
 interrupts disabled on the core that services the USB interrupt.
@@ -589,6 +597,16 @@ while (true) {
 * **RP2350 partitions.** Reads use the untranslated XIP window, so the
   disk is found at its physical offset whatever partition the program
   runs from.
+* **Write protect.** `usb_msc_set_read_only()` switches it at run time
+  (`PICO_USB_MSC_FLASH_READ_ONLY` sets the start): writes back, sets the
+  write-protect bit MODE SENSE reports, refuses WRITE with DATA PROTECT,
+  and raises UNIT ATTENTION so the host reads the bit again. SCSI gives the
+  host no command to set it; it is the device's to report. Unmount on the
+  host first: a file system mounted for writing does not expect its
+  writes to start failing.
+* **Orderly reboot.** `usb_device_reboot()` finishes the command in
+  progress, refuses new ones and writes back before the device goes
+  (section 9).
 * **Medium changes.** `usb_msc_eject()` writes back and removes the disk;
   `usb_msc_insert()` gives it back, reported to the host as UNIT
   ATTENTION. A host eject (START STOP UNIT) can be undone by the host; an

@@ -469,7 +469,7 @@ void usb_msc_flash_medium(usb_msc_flash_t *disk, usb_msc_medium_t *medium) {
     medium->ops = disk->size != 0 ? &flash_ops : NULL;
     medium->context = disk;
     medium->block_count = disk->size / USB_MSC_BLOCK_SIZE;
-    medium->read_only = false;
+    medium->read_only = PICO_USB_MSC_FLASH_READ_ONLY;
 }
 
 bool usb_msc_flash_format(usb_msc_flash_t *disk) {

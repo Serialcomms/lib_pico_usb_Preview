@@ -386,6 +386,12 @@
 #define PICO_USB_MSC_FLASH_SIZE             (512u * 1024u)
 #endif
 
+/* usb_msc_flash_medium() gives a write-protected medium; the application
+ * can change it later with usb_msc_set_read_only() */
+#ifndef PICO_USB_MSC_FLASH_READ_ONLY
+#define PICO_USB_MSC_FLASH_READ_ONLY        0
+#endif
+
 /* Format the disk FAT12 when it is found blank (every byte 0xFF) */
 #ifndef PICO_USB_MSC_FLASH_FORMAT_IF_BLANK
 #define PICO_USB_MSC_FLASH_FORMAT_IF_BLANK  1

@@ -63,11 +63,21 @@ set(DEVICE_VERSION "0x0100" CACHE STRING "USB bcdDevice; bump to get past a cach
 # moves the disk: the old one is lost.
 set(MSC_FLASH_SIZE "524288" CACHE STRING "Flash disk size in bytes")
 
+# Start write-protected; the console's w key changes it at run time
+option(MSC_FLASH_READ_ONLY "Start with the disk write-protected" OFF)
+
+if (MSC_FLASH_READ_ONLY)
+    set(MSC_FLASH_READ_ONLY_VALUE 1)
+else()
+    set(MSC_FLASH_READ_ONLY_VALUE 0)
+endif()
+
 # Two class instances: CDC and MSC
 target_compile_definitions(msc_flash PRIVATE
     DEVICE_VERSION=${DEVICE_VERSION}
     PICO_USB_MAX_CLASS_INSTANCES=2
     PICO_USB_MSC_FLASH_SIZE=${MSC_FLASH_SIZE}u
+    PICO_USB_MSC_FLASH_READ_ONLY=${MSC_FLASH_READ_ONLY_VALUE}
 )
 
 # For boards whose header omits it, such as the Pimoroni Tiny 2350:

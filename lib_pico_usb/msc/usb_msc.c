@@ -433,8 +433,10 @@ static bool take_out_packet(usb_msc_t *msc, const uint8_t *data, uint16_t len) {
 /* SCSI commands                                                             */
 /* ------------------------------------------------------------------------- */
 
+/* During an orderly disconnect the medium is as good as gone: nothing
+ * more is written to a cache that has been, or is being, written back */
 static bool medium_ready(usb_msc_t *msc) {
-    if (!msc->present) {
+    if (!msc->present || msc->detaching) {
         fail(msc, SENSE_NOT_READY, ASC_MEDIUM_NOT_PRESENT);
         return false;
     }
@@ -879,6 +881,7 @@ static void msc_configured(void *instance, bool configured) {
     msc->in_ep = NULL;
     msc->out_ep = NULL;
     msc->prevent_removal = false;
+    msc->detaching = false;
 
     if (!configured) {
         return;
@@ -966,18 +969,35 @@ static bool msc_control_request(void *instance, const usb_setup_packet_t *setup)
 /* Orderly disconnect                                                        */
 /* ------------------------------------------------------------------------- */
 
-/* Thread context with the USB interrupt running: write back before the
- * device goes */
+/* From here on, commands that need the medium answer NOT READY */
+static void msc_detach_begin(void *instance) {
+    usb_msc_t *msc = instance;
+
+    msc->detaching = true;
+}
+
+/* A command is between its CBW and the host collecting its CSW */
+static bool command_in_progress(const usb_msc_t *msc) {
+    return msc->phase != PHASE_IDLE && msc->phase != PHASE_NEED_RESET;
+}
+
+/* Thread context with the USB interrupt running, every millisecond until
+ * false. The command in progress is let finish - its held packets and
+ * write-backs need the task. The cache is written back on every call, not
+ * only at the end: a host that stops half-way through a command leaves
+ * this waiting until the timeout, and what earlier commands wrote must not
+ * go with it. */
 static bool msc_detach_pending(void *instance, uint32_t elapsed_ms) {
     usb_msc_t *msc = instance;
 
     (void) elapsed_ms;
+    usb_msc_task(msc);
 
-    if (msc->present && !medium_clean(msc)) {
+    if (!medium_clean(msc)) {
         medium_write_back(msc);
     }
 
-    return msc->present && !medium_clean(msc);
+    return command_in_progress(msc) || !medium_clean(msc);
 }
 
 static const usb_class_driver_t msc_class_driver = {
@@ -986,6 +1006,7 @@ static const usb_class_driver_t msc_class_driver = {
     .build_descriptors = msc_build_descriptors,
     .configured = msc_configured,
     .control_request = msc_control_request,
+    .detach_begin = msc_detach_begin,
     .detach_pending = msc_detach_pending,
 };
 
@@ -1114,6 +1135,26 @@ bool usb_msc_eject(usb_msc_t *msc) {
     msc->unit_attention = false;
 
     return written;
+}
+
+/* Refused from the next WRITE on; one already in progress finishes. The
+ * host is told the medium changed, which makes it read the write-protect
+ * bit again (MODE SENSE). */
+bool usb_msc_set_read_only(usb_msc_t *msc, bool read_only) {
+    uint32_t state = usb_lock_enter();
+    bool changed = msc->medium.read_only != read_only;
+
+    msc->medium.read_only = read_only;
+    if (changed && msc->present) {
+        msc->unit_attention = usb_device_is_configured();
+    }
+    usb_lock_exit(state);
+
+    return usb_msc_sync(msc);
+}
+
+bool usb_msc_read_only(const usb_msc_t *msc) {
+    return msc->medium.read_only;
 }
 
 bool usb_msc_present(const usb_msc_t *msc) {

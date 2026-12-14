@@ -229,13 +229,14 @@ Opening the serial port shows the disk's state; single keys show more:
 | `u` | USB: configured state and address, controller counters |
 | `s` | Write back the cache now |
 | `e`, `i` | Eject the disk from the host's view, and insert it again |
+| `w` | Write-protect the disk, or allow writes again; the host is told |
 | `F` | Format: asks for `y`, ejects, writes an empty FAT12, inserts |
-| `r`, `B` | Reboot, or reboot into BOOTSEL; the cache is written back first |
+| `r`, `B` | Reboot, or reboot into BOOTSEL; the command in progress finishes and the cache is written back first |
 | `h` | Help |
 
 * **LED.** On while the disk is present, off for a moment on each
   transfer.
-* **Unmount first.** Eject on the host before `e` or `F`; the device
+* **Unmount first.** Eject on the host before `e`, `w` or `F`; the device
   cannot tell whether the host has it mounted.
 * **Write speed.** Each new 4 KB sector written costs an erase, about
   45 ms: expect tens of KB/s writing, several hundred KB/s reading.
@@ -245,6 +246,7 @@ Configure-time options:
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `MSC_FLASH_SIZE` | `524288` | Disk size in bytes, a multiple of 4096; changing it moves the disk |
+| `MSC_FLASH_READ_ONLY` | `OFF` | Start with the disk write-protected |
 | `UF2_VERSION` | `V01` | Suffix of the `.uf2` copy, also shown on the banner |
 | `DEVICE_VERSION` | `0x0100` | USB `bcdDevice`; bump to get past a failure Windows has cached |
 

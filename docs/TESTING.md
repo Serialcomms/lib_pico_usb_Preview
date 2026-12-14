@@ -64,7 +64,12 @@ as the host.
   unknown command, LBA out of range, wrong LUN, read error part-way
   through, write protect; a medium that holds packets busy; UNIT
   ATTENTION on insertion, once; host and application eject, PREVENT
-  ALLOW.
+  ALLOW; write protect switched at run time, reported once per change.
+* **Mass storage, orderly disconnect** (the host played during the wait):
+  a WRITE in progress finishes and lands in flash before the reboot; new
+  commands are refused NOT READY; a host that stops mid-command delays it
+  to the timeout, with an earlier write already in flash at the first
+  millisecond; the disk works after reconnecting.
 * **Flash disk** (on RAM with NOR rules, `msc_flash_fake.c`): FAT12 format
   of a blank disk and not of a used one; refusal of a disk over the
   program; write-back skipped when unchanged, programmed without erase,
@@ -89,7 +94,7 @@ harness builds without `PICO_RP2040`) and the double-buffered OUT resync
 Everything runs clean under AddressSanitizer and UBSan, which is the real
 check behind the malformed-block, malformed-DHCP and truncation cases.
 
-The mass storage and flash disk tests were checked the same way: nineteen
+The mass storage and flash disk tests were checked the same way: twenty-five
 faults, from a halt that discards queued data to a sector switch that
 drops the cache, each caught (one by AddressSanitizer rather than a
 check). The FAT12 layout was also checked outside the suite: images

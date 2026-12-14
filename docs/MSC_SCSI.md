@@ -35,6 +35,14 @@ in [USING.md](USING.md#14-mass-storage).
 * **Ranges.** READ, WRITE and VERIFY check the range before any data
   moves: past the end, "LBA out of range". WRITE to a read-only medium,
   "write protected".
+* **Write protect.** `usb_msc_set_read_only()`: the write-protect bit in
+  MODE SENSE, WRITE failing with DATA PROTECT before any data moves, and
+  UNIT ATTENTION when it changes so that the host reads MODE SENSE again.
+  No SCSI command sets it from the host.
+* **Orderly disconnect.** From `usb_device_orderly_disconnect()` (and
+  `usb_device_reboot()`) until the pull-up drops, commands that need the
+  medium - TEST UNIT READY, READ CAPACITY, READ, WRITE, VERIFY - fail with
+  "medium not present". INQUIRY, REQUEST SENSE and MODE SENSE still answer.
 * **Logical units.** One, LUN 0; GET_MAX_LUN returns 0. A CBW for another
   LUN fails with "LUN not supported".
 

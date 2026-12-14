@@ -7665,6 +7665,203 @@ TEST(test_msc_flash_format_after_eject) {
     CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 54), "FAT12   ", 8) == 0);
 }
 
+TEST(test_msc_write_protect_switched_at_run_time) {
+    uint8_t mode_sense[6] = { 0x1A, 0, 0x3F, 0, 192, 0 };
+    static uint8_t data[BLOCK];
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+    memset(data, 0x11, sizeof data);
+    CHECK(!usb_msc_read_only(&msc));
+
+    CHECK(usb_msc_set_read_only(&msc, true));
+    CHECK(usb_msc_read_only(&msc));
+
+    /* the host is told, once, and finds the write-protect bit */
+    CHECK_EQ(scsi_test_unit_ready().status, 1);
+    CHECK_SENSE(0x06, 0x28, 0x00);
+    r = bot(mode_sense, sizeof mode_sense, 192, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(bot_data[2], 0x80);
+
+    r = scsi_write(3, 1, data);
+    CHECK_EQ(r.status, 1);
+    CHECK_SENSE(0x07, 0x27, 0x00);
+    CHECK(ram_disk.blocks[3][0] == 0);
+
+    /* setting it again is no change, so no second UNIT ATTENTION */
+    CHECK(usb_msc_set_read_only(&msc, true));
+    CHECK_EQ(scsi_test_unit_ready().status, 0);
+
+    CHECK(usb_msc_set_read_only(&msc, false));
+    CHECK_EQ(scsi_test_unit_ready().status, 1);
+    CHECK_SENSE(0x06, 0x28, 0x00);
+    CHECK_EQ(scsi_write(3, 1, data).status, 0);
+    CHECK(memcmp(ram_disk.blocks[3], data, BLOCK) == 0);
+}
+
+TEST(test_msc_flash_write_protect_writes_back_first) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x66, sizeof data);
+
+    CHECK_EQ(scsi_write(250, 1, data).status, 0);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 250 * BLOCK)[0] == 0xFF);
+
+    CHECK(usb_msc_set_read_only(&msc, true));
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 250 * BLOCK), data, BLOCK) == 0);
+}
+
+/* ---- orderly disconnect: the host's side, played during the wait ---- */
+
+static struct {
+    bool finish_write;              /* send the rest of a WRITE and take its CSW */
+    bool try_commands;              /* send a TEST UNIT READY and a WRITE */
+    const uint8_t *expect;          /* look for this at expect_lba on the first wait */
+    uint32_t expect_lba;
+    bool expect_seen;
+    bool done;
+    const uint8_t *rest;
+    uint32_t rest_len;
+    uint32_t tag;
+    bot_result_t result;
+    bot_result_t tur;
+    sense_t tur_sense;
+    bot_result_t write;
+} msc_goodbye;
+
+static void msc_goodbye_host(uint32_t waited_ms) {
+    static uint8_t data[BLOCK];
+
+    (void) waited_ms;
+
+    if (msc_goodbye.done) {
+        return;
+    }
+    msc_goodbye.done = true;
+
+    if (msc_goodbye.expect != NULL) {
+        msc_goodbye.expect_seen =
+            memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + msc_goodbye.expect_lba * BLOCK), msc_goodbye.expect, BLOCK) == 0;
+    }
+
+    if (msc_goodbye.finish_write) {
+        bot_data_out(&msc_goodbye.result, msc_goodbye.rest_len, msc_goodbye.rest);
+        bot_status(&msc_goodbye.result, msc_goodbye.tag);
+    }
+
+    if (msc_goodbye.try_commands) {
+        memset(data, 0x99, sizeof data);
+        msc_goodbye.tur = scsi_test_unit_ready();
+        msc_goodbye.tur_sense = scsi_request_sense();
+        msc_goodbye.write = scsi_write(260, 1, data);
+    }
+}
+
+/* A WRITE whose CBW and first block have arrived: the rest is the host's
+ * to send */
+static void start_two_block_write(uint32_t lba, const uint8_t *data) {
+    uint8_t cb[10];
+    uint8_t cbw[31];
+
+    msc_goodbye.tag = bot_tag++;
+    block_cdb(cb, 0x2A, lba, 2);
+    build_cbw(cbw, msc_goodbye.tag, 2 * BLOCK, false, cb, sizeof cb, 0);
+    CHECK_EQ(msc_send(cbw, sizeof cbw), SIM_OK);
+
+    for (uint32_t sent = 0; sent < BLOCK; sent += 64) {
+        CHECK_EQ(msc_send(data + sent, 64), SIM_OK);
+    }
+
+    msc_goodbye.rest = data + BLOCK;
+    msc_goodbye.rest_len = BLOCK;
+}
+
+TEST(test_msc_orderly_disconnect_lets_the_command_finish) {
+    static uint8_t data[2 * BLOCK];
+
+    bring_up_flash_disk();
+    memset(&msc_goodbye, 0, sizeof msc_goodbye);
+    fill_pattern(data, sizeof data, 0x5D);
+
+    start_two_block_write(200, data);
+    msc_goodbye.finish_write = true;
+    sim_set_wait_hook(msc_goodbye_host);
+    usb_device_reboot(false);
+
+    CHECK_EQ(msc_goodbye.result.result, SIM_OK);
+    CHECK_EQ(msc_goodbye.result.status, 0);
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK(!sim_reboot()->pullup_on);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 200 * BLOCK), data, sizeof data) == 0);
+}
+
+/* The disconnect waits only while there is something to wait for, so the
+ * host finishes a WRITE in progress and then tries more */
+TEST(test_msc_orderly_disconnect_refuses_new_commands) {
+    static uint8_t data[2 * BLOCK];
+
+    bring_up_flash_disk();
+    memset(&msc_goodbye, 0, sizeof msc_goodbye);
+    fill_pattern(data, sizeof data, 0x4B);
+
+    start_two_block_write(200, data);
+    msc_goodbye.finish_write = true;
+    msc_goodbye.try_commands = true;
+    sim_set_wait_hook(msc_goodbye_host);
+    usb_device_orderly_disconnect();
+
+    CHECK_EQ(msc_goodbye.result.status, 0);
+
+    CHECK_EQ(msc_goodbye.tur.status, 1);
+    CHECK_EQ(msc_goodbye.tur_sense.key, 0x02);
+    CHECK_EQ(msc_goodbye.tur_sense.code, 0x3A);
+    CHECK_EQ(msc_goodbye.write.status, 1);
+    CHECK(msc_goodbye.write.data_stalled);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 260 * BLOCK)[0] == 0xFF);
+    CHECK(!sim_pullup_on());
+}
+
+/* A host that stops half-way: the device goes after the timeout. What an
+ * earlier, completed WRITE left in the cache is written back at once, not
+ * left to the idle write-back */
+TEST(test_msc_orderly_disconnect_gives_up_on_an_unfinished_command) {
+    static uint8_t earlier[BLOCK];
+    static uint8_t data[2 * BLOCK];
+
+    bring_up_flash_disk();
+    memset(&msc_goodbye, 0, sizeof msc_goodbye);
+    memset(earlier, 0x2D, sizeof earlier);
+    fill_pattern(data, sizeof data, 0x6E);
+
+    CHECK_EQ(scsi_write(203, 1, earlier).status, 0);     /* same sector as the next */
+    start_two_block_write(200, data);
+    msc_goodbye.expect = earlier;
+    msc_goodbye.expect_lba = 203;
+    sim_set_wait_hook(msc_goodbye_host);
+    usb_device_reboot(false);
+
+    CHECK(msc_goodbye.expect_seen);
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK(sim_reboot()->waited_ms >= PICO_USB_DETACH_TIMEOUT_MS);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 203 * BLOCK), earlier, BLOCK) == 0);
+}
+
+/* Configured again after a disconnect, the disk works */
+TEST(test_msc_reconnect_after_orderly_disconnect) {
+    bring_up_flash_disk();
+
+    usb_device_orderly_disconnect();
+    sim_apply_aliases();
+    CHECK(!sim_pullup_on());
+
+    usb_device_connect();
+    sim_bus_reset();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK_EQ(scsi_test_unit_ready().status, 0);
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -7848,6 +8045,12 @@ int main(void) {
     run_test_msc_flash_mode_sense_reports_write_cache();
     run_test_msc_flash_reboot_writes_back_first();
     run_test_msc_flash_format_after_eject();
+    run_test_msc_write_protect_switched_at_run_time();
+    run_test_msc_flash_write_protect_writes_back_first();
+    run_test_msc_orderly_disconnect_lets_the_command_finish();
+    run_test_msc_orderly_disconnect_refuses_new_commands();
+    run_test_msc_orderly_disconnect_gives_up_on_an_unfinished_command();
+    run_test_msc_reconnect_after_orderly_disconnect();
 
     printf("\n%d checks, %d failed\n", checks_run, checks_failed);
 

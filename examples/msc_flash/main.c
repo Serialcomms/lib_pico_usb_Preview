@@ -18,6 +18,7 @@
  *   s  sync       write back the cache now
  *   e  eject      take the disk away from the host
  *   i  insert     give it back
+ *   w  protect    write-protect the disk, or allow writes again
  *   F  format     empty FAT12 file system (asks first; eject happens first)
  *   r  reboot     orderly: the cache is written back before the device goes
  *   B  BOOTSEL    reboot into the USB bootloader
@@ -30,7 +31,8 @@
  * BUILD OPTIONS
  *
  *   -DUF2_VERSION=V01           suffix of the .uf2 copy, shown on the banner
- *   -DPICO_USB_MSC_FLASH_SIZE=  disk size in bytes, a multiple of 4096
+ *   -DMSC_FLASH_SIZE=524288     disk size in bytes, a multiple of 4096
+ *   -DMSC_FLASH_READ_ONLY=ON    start write-protected
  */
 
 #include <stdio.h>
@@ -163,6 +165,7 @@ static void print_disk(void) {
 
     print_heading("disk");
     print_row("state", disk_state());
+    print_row("write protect", usb_msc_read_only(&msc) ? "on: the host can only read" : "off");
     if (size != 0) {
         print_range("flash", offset, offset + size);
         printf("  %-18s %lu blocks of %u bytes, FAT12 label %s%s\r\n", "size",
@@ -232,10 +235,13 @@ static void print_usb(void) {
 /* Disk actions                                                              */
 /* ------------------------------------------------------------------------- */
 
-static void insert_disk(void) {
+/* read_only: the build's PICO_USB_MSC_FLASH_READ_ONLY at start-up, the
+ * setting it had when ejected afterwards */
+static void insert_disk(bool read_only) {
     usb_msc_medium_t medium;
 
     usb_msc_flash_medium(&disk, &medium);
+    medium.read_only = read_only;
     usb_msc_insert(&msc, &medium);
 }
 
@@ -253,8 +259,17 @@ static void insert_disk_again(void) {
         printf("\r\nno disk: it overlaps the program\r\n");
         return;
     }
-    insert_disk();
+    insert_disk(usb_msc_read_only(&msc));
     printf("\r\ninserted: the host is told the medium changed\r\n");
+}
+
+/* The host re-reads the write-protect bit when told the medium changed;
+ * a file system it has mounted for writing should be unmounted first */
+static void toggle_write_protect(void) {
+    bool protect = !usb_msc_read_only(&msc);
+    bool written = usb_msc_set_read_only(&msc, protect);
+
+    printf("\r\nwrite protect %s%s\r\n", protect ? "on" : "off", written ? "" : " (write-back FAILED)");
 }
 
 static void arm_format(void) {
@@ -266,13 +281,15 @@ static void format_disk(void) {
     app.format_armed = false;
     usb_msc_eject(&msc);
     printf("\r\nformatting: %s\r\n", usb_msc_flash_format(&disk) ? "done" : "FAILED");
-    insert_disk();
+    insert_disk(usb_msc_read_only(&msc));
 }
 
-/* The cache goes back to flash as part of the orderly disconnect */
+/* Configured, the orderly disconnect finishes the command in progress and
+ * writes the cache back. The sync first covers a device with no host. */
 static void reboot(bool to_bootsel) {
     printf("\r\n%s\r\n", to_bootsel ? "rebooting to BOOTSEL" : "rebooting");
     usb_cdc_write_flush(&serial, 100);
+    usb_msc_sync(&msc);
     usb_device_reboot(to_bootsel);
 }
 
@@ -281,8 +298,8 @@ static void reboot(bool to_bootsel) {
 /* ------------------------------------------------------------------------- */
 
 static void print_help(void) {
-    printf("\r\n[d] disk  [b] board  [u] usb  [s] sync  [e] eject  [i] insert  [F] format  [r] reboot  "
-           "[B] BOOTSEL  [h] help\r\n");
+    printf("\r\n[d] disk  [b] board  [u] usb  [s] sync  [e] eject  [i] insert  [w] write protect  "
+           "[F] format  [r] reboot  [B] BOOTSEL  [h] help\r\n");
 }
 
 static void print_banner(void) {
@@ -305,6 +322,7 @@ static void handle_key(int key) {
         case 's': sync_disk(); break;
         case 'e': eject_disk(); break;
         case 'i': insert_disk_again(); break;
+        case 'w': toggle_write_protect(); break;
         case 'F': arm_format(); break;
         case 'y': format_disk(); break;
         case 'r': reboot(false); break;
@@ -348,7 +366,7 @@ static void storage_start(void) {
 
     /* Before usb_device_init(): a blank disk is formatted here */
     if (usb_msc_flash_init(&disk)) {
-        insert_disk();
+        insert_disk(PICO_USB_MSC_FLASH_READ_ONLY);
     }
 }
 
