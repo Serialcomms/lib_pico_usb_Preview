@@ -38,9 +38,7 @@ Abbreviations and terms used across this project's documents.
 | Term | Meaning |
 |---|---|
 | BOS | Binary device Object Store descriptor |
-| BOT | Bulk-Only Transport: mass storage commands, data and status over one bulk pair |
 | BOOTSEL | The Pico's boot ROM mass-storage mode, entered by holding the BOOTSEL button |
-| CBW, CSW | Command Block Wrapper and Command Status Wrapper: BOT's 31 byte command and 13 byte status |
 | CDC | Communications Device Class |
 | CDC-ACM | CDC Abstract Control Model: a USB serial port |
 | CDC-ECM | CDC Ethernet Control Model: the older USB Ethernet class; Windows has no in-box driver for it |
@@ -50,19 +48,46 @@ Abbreviations and terms used across this project's documents.
 | HID | Human Interface Device class |
 | IAD | Interface Association Descriptor: groups interfaces into one function |
 | IN, OUT | Transfer direction as seen from the host: IN is device to host |
-| LBA | Logical block address: a 512 byte block's number on a disk |
-| LUN | Logical unit number: one disk behind a mass storage interface |
-| MSC | Mass Storage Class |
+| NAK | The device's "not now" to an IN or OUT token; the host retries. How flow control works on bulk endpoints |
 | NDP | NCM Datagram Pointer: the table locating frames inside an NTB |
 | NTB | NCM Transfer Block: one USB transfer carrying one or more Ethernet frames |
 | PID, VID | USB product and vendor IDs |
-| Residue | How much of the data the CBW announced was not moved, reported in the CSW |
-| SCSI | The command set mass storage carries: INQUIRY, READ(10), WRITE(10) ... |
-| Sense data | Why the last SCSI command failed: key, ASC and ASCQ, read with REQUEST SENSE |
 | SIE | Serial Interface Engine: the USB controller's protocol hardware |
 | SOF | Start of Frame: the host's packet marking each 1 ms frame |
-| UNIT ATTENTION | Sense key telling the host the medium changed; reported once |
+| STALL, halt | An endpoint refusing every transfer until the host sends `CLEAR_FEATURE(ENDPOINT_HALT)` |
 | VBUS | The 5 V USB supply line |
+
+## Mass storage
+
+| Term | Meaning |
+|---|---|
+| ASC, ASCQ | Additional Sense Code and its Qualifier: the detail under a sense key, such as 3Ah/00h for medium not present |
+| BOT | Bulk-Only Transport: mass storage commands, data and status over one bulk pair |
+| BYTCHK | VERIFY's byte-check bit: compare data the host sends with the medium (not supported) |
+| CBW, CSW | Command Block Wrapper and Command Status Wrapper: BOT's 31 byte command and 13 byte status |
+| CDB | Command Descriptor Block: the SCSI command itself, 6 to 16 bytes inside the CBW |
+| CHECK CONDITION | SCSI's "command failed"; BOT reports it as CSW status 1 |
+| FAT12, FAT16 | The FAT file system with 12-bit or 16-bit cluster numbers; FAT12 is for volumes under 4085 clusters |
+| FUA | Force Unit Access: a WRITE bit asking for the data to be on the medium, not in a cache, before the status |
+| LBA | Logical block address: a 512 byte block's number on a disk |
+| LoEj, Start | START STOP UNIT's load/eject and start bits: LoEj without Start ejects, both load |
+| LUN | Logical unit number: one disk behind a mass storage interface |
+| MBR | Master Boot Record: a partition table in block 0. The flash disk has none (a "superfloppy"): block 0 is the FAT boot block |
+| MSC | Mass Storage Class |
+| PC | MODE SENSE's page control: current, changeable, default or saved values |
+| Phase error | CSW status 2: host and device disagreed about the data phase; the host follows with a reset |
+| Reset recovery | The host's way out of a BOT error: Bulk-Only Mass Storage Reset, then CLEAR_FEATURE on both bulk endpoints |
+| Residue | How much of the data the CBW announced was not moved, reported in the CSW |
+| RMB | Removable Medium Bit in INQUIRY data |
+| SBC, SPC | SCSI Block Commands and SCSI Primary Commands: the standards the disk commands come from |
+| SCSI | The command set mass storage carries: INQUIRY, READ(10), WRITE(10) ... |
+| Sense data, sense key | Why the last SCSI command failed: key, ASC and ASCQ, read with REQUEST SENSE |
+| Thirteen cases | BOT section 6.7's list of every way host and device can disagree about a data phase |
+| UASP | USB Attached SCSI Protocol: the faster successor to BOT (not supported) |
+| UNIT ATTENTION | Sense key telling the host the medium changed; reported once |
+| VPD | Vital Product Data: INQUIRY pages beyond the standard data, such as 80h, the unit serial number |
+| WCE | Write Cache Enable: the caching mode page's bit saying the device holds writes back |
+| Write protect, WP | MODE SENSE's bit saying the medium is read-only; WRITE then fails with DATA PROTECT |
 
 ## Terminal and console
 
@@ -118,17 +143,28 @@ Abbreviations and terms used across this project's documents.
 
 | Term | Meaning |
 |---|---|
+| Alarm pool | The SDK's timer callbacks on a hardware alarm; the async context's timed workers use it |
+| Async context | SDK framework (`pico/async_context.h`) that runs workers for a library: from a poll call, or in a low-priority interrupt (threadsafe background) |
+| At-time worker, when-pending worker | An async context's two kinds of work: run at a time, or run once marked pending (from any interrupt or core) |
+| BTstack | The Bluetooth stack the SDK ships for the Pico W; its storage uses two flash sectors at the top of flash |
+| DMA | Direct Memory Access: hardware that moves data without the CPU |
 | E10, E15 etc. | Chip errata numbers, from each datasheet: RP2040-E15, RP2350-E10 |
-| FAT12 | The FAT file system with 12-bit cluster numbers, for volumes under 4085 clusters |
+| Lockout, lockout victim | `flash_safe_execute()` pausing the other core in RAM while flash is written; that core must have called `flash_safe_execute_core_init()` (or `multicore_lockout_victim_init()`) |
 | LPOSC | Low-power oscillator |
+| NOR flash | The flash type on Pico boards: erase sets a sector to 1s, programming only clears bits |
 | OTP | One-time-programmable memory |
 | POWMAN | RP2350 power manager |
+| PSRAM | Pseudo-static RAM on the QSPI bus, as on the Pimoroni Pico Plus 2 |
+| QSPI | Quad SPI: the four-wire bus to the flash chip |
 | RISC-V | The RP2350's alternative CPU cores, built for with `-DPICO_PLATFORM=rp2350-riscv` |
 | RTC | Real-time clock |
 | Sector, page | Flash erase unit (4 KB) and program unit (256 bytes) |
+| SD | Secure Digital card |
 | SDK | The Raspberry Pi Pico C/C++ SDK |
 | Spin lock | Hardware lock shared by both cores; the library holds one, with interrupts masked, around cross-core ring buffer updates |
 | UF2 | The drag-and-drop firmware file format used in BOOTSEL mode |
+| User IRQ | One of a few spare interrupts with no hardware source, raised by software; the async context claims one |
+| W25Q | Winbond's QSPI flash family, as on many Pico boards |
 | Write-back | Holding written data in RAM and writing it to flash later |
 | XIP | Execute in place: running code directly from flash |
 | XOSC | Crystal oscillator |

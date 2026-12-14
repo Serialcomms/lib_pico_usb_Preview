@@ -3,7 +3,8 @@
 The SCSI commands `pico_usb_msc` answers, over Bulk-Only Transport, for
 its one logical unit. Implemented in `lib_pico_usb/msc/usb_msc.c`; the
 transport is described in [DESIGN.md](DESIGN.md#mass-storage) and the API
-in [USING.md](USING.md#14-mass-storage).
+in [USING.md](USING.md#14-mass-storage). Abbreviations (CDB, FUA, ASC, VPD
+...) are in the [glossary](GLOSSARY.md#mass-storage).
 
 ## Commands
 
