@@ -378,16 +378,17 @@
 #define PICO_USB_MSC_IDLE_FLUSH_MS          200
 #endif
 
-/* Coming back after the host powers the drive off. A desktop's "Eject" or
- * "Safely Remove" (udisks power-off) sends START STOP UNIT and then
- * disables the hub port, which takes the whole device - serial port too -
- * off the host until a cable is replugged. A suspend that starts within
- * PICO_USB_MSC_RECONNECT_ARM_MS of a host stop or eject, and lasts
- * PICO_USB_MSC_RECONNECT_MS, is taken for that: the device drops its
+/* Coming back by itself after the host powers the drive off. A desktop's
+ * "Eject" or "Safely Remove" (udisks power-off) sends START STOP UNIT and
+ * then disables the hub port, which takes the whole device - serial port
+ * too - off the host until a cable is replugged. When set, a suspend that
+ * starts within PICO_USB_MSC_RECONNECT_ARM_MS of a host stop or eject, and
+ * lasts PICO_USB_MSC_RECONNECT_MS, is taken for that: the device drops its
  * pull-up for PICO_USB_MSC_RECONNECT_GAP_MS and connects again, with the
- * disk inserted, and the host enumerates it afresh. 0 turns it off. */
+ * disk inserted, and the host enumerates it afresh. Off (0) by default: a
+ * disk the user ejected should stay ejected. */
 #ifndef PICO_USB_MSC_RECONNECT_MS
-#define PICO_USB_MSC_RECONNECT_MS           1000
+#define PICO_USB_MSC_RECONNECT_MS           0
 #endif
 
 #ifndef PICO_USB_MSC_RECONNECT_ARM_MS

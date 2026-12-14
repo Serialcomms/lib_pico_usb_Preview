@@ -57,7 +57,7 @@ build_and_run() {
     # shellcheck disable=SC2086  # the source globs and flag lists must split
     ${CC:-cc} -std=gnu11 -g -O0 -Wall -Wextra -Wno-unused-parameter \
         -fsanitize=address,undefined -fno-omit-frame-pointer \
-        -DPICO_USB_HOST_TEST=1 $LWIP_DEFINES \
+        -DPICO_USB_HOST_TEST=1 -DPICO_USB_MSC_RECONNECT_MS=1000 $LWIP_DEFINES \
         -DPICO_USB_NCM_LWIP_ADDRESSING="$mode_value" \
         -I"$LIB/include" -I"$LIB/core" -I"$LIB/msc" -I"$LIB/telnet" -I"$HERE" -I"$HERE/stubs" $LWIP_INCLUDES \
         $EXAMPLE_INCLUDES \

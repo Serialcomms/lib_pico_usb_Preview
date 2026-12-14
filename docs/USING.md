@@ -615,15 +615,15 @@ usb_device_init(&device_config);
 * **Back after a desktop eject.** The Files sidebar's Eject on Linux is
   udisks' power-off: SYNCHRONIZE CACHE, START STOP UNIT, then the hub
   port is disabled, which takes the whole device - serial port included -
-  off the host until a replug. A suspend that starts within
+  off the host until a replug. With `PICO_USB_MSC_RECONNECT_MS` set (off
+  by default: an ejected disk should stay ejected), a suspend that starts within
   `PICO_USB_MSC_RECONNECT_ARM_MS` (5 s) of a host stop or eject and lasts
   `PICO_USB_MSC_RECONNECT_MS` (1 s) is taken for that: the device drops
   its pull-up for `PICO_USB_MSC_RECONNECT_GAP_MS` (500 ms), puts the disk
   back, and connects again. A connect change makes Linux forget the
   removal, so it enumerates the device afresh; the serial port comes back
   under a new name if the old one was still open. An ordinary suspend,
-  with no stop before it, is left alone. `PICO_USB_MSC_RECONNECT_MS=0`
-  turns this off.
+  with no stop before it, is left alone.
 * **Orderly reboot.** `usb_device_reboot()` finishes the command in
   progress, refuses new ones and writes back before the device goes
   (section 9).

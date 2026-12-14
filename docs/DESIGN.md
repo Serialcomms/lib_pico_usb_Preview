@@ -900,7 +900,9 @@ and disables it. To the device that is a suspend that never ends. The
 kernel forgets the removal on a connect change, so dropping the pull-up
 and raising it again is enough for a fresh enumeration.
 
-A suspend alone is not enough to act on, since a sleeping host suspends
+It is off by default (`PICO_USB_MSC_RECONNECT_MS` 0): a disk the user
+ejected should stay ejected unless the application decides otherwise. A
+suspend alone is not enough to act on, since a sleeping host suspends
 too. The interrupt arms the reconnect only for a suspend starting within
 `PICO_USB_MSC_RECONNECT_ARM_MS` of a stop or eject; a plain eject keeps
 the host polling with TEST UNIT READY, so the bus does not go quiet. The
