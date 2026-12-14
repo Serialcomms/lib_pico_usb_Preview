@@ -865,6 +865,8 @@ default disk is 1024 blocks, and FAT16 needs at least 4085 clusters.
 
 ### What mass storage does not include
 
+The commands it does answer are in [MSC_SCSI.md](MSC_SCSI.md).
+
 More than one logical unit, READ(12)/WRITE(12) and 16 byte CDBs (a 2 TB
 limit is not reached by flash), MODE SELECT, VERIFY with BYTCHK, and
 UASP. An SD card medium would be a `usb_msc_medium_ops_t` of its own.

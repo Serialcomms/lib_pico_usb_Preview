@@ -603,5 +603,6 @@ while (true) {
 * **Size.** 7.4 KB flash on RP2040, 6.4 KB on RP2350, for the driver and
   the flash medium; 4.3 KB RAM, nearly all of it the sector cache.
 
+The SCSI commands and sense data are listed in [MSC_SCSI.md](MSC_SCSI.md).
 `examples/msc_flash` is the disk with a serial console
 ([EXAMPLES.md](EXAMPLES.md#9-msc_flash)).

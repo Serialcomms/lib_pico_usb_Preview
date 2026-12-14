@@ -63,6 +63,7 @@ warning-free for both chips.
 | [TESTING.md](docs/TESTING.md) | Syntax check and host test suite |
 | [DESIGN.md](docs/DESIGN.md) | How the pieces fit together |
 | [NCM_SPEC.md](docs/NCM_SPEC.md) | What CDC-NCM offers, and which parts this uses |
+| [MSC_SCSI.md](docs/MSC_SCSI.md) | The SCSI commands mass storage answers, and its sense data |
 | [GLOSSARY.md](docs/GLOSSARY.md) | Abbreviations |
 
 </details>
