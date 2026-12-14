@@ -15,8 +15,13 @@ static const usb_device_config_t *core1_config;
 static volatile bool core1_ready;
 
 /* Core 1: initialise the device, so that the USB interrupt is enabled
- * here, then sleep until each interrupt */
+ * here, then sleep until each interrupt.
+ *
+ * Core 1 sleeps and services the interrupt from flash, so a flash write on
+ * core 0 (the flash disk, the SSH host key, the application's own) must
+ * lock it out first: flash_safe_execute() refuses to without this. */
 static void core1_usb_service(void) {
+    multicore_lockout_victim_init();
     usb_device_init(core1_config);
 
     core1_ready = true;

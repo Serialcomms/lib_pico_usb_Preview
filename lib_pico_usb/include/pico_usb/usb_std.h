@@ -153,6 +153,12 @@ static inline uint8_t usb_setup_recipient(const usb_setup_packet_t *setup) {
 #define USB_CLASS_MISC                  0xEF
 #define USB_CLASS_VENDOR_SPECIFIC       0xFF
 
+/* Mass storage (MSC 1.0 overview, Bulk-Only Transport 1.0) */
+#define USB_MSC_SUBCLASS_SCSI           0x06    /* SCSI transparent command set */
+#define USB_MSC_PROTOCOL_BOT            0x50    /* Bulk-Only Transport */
+#define USB_MSC_REQUEST_RESET           0xFF    /* Bulk-Only Mass Storage Reset */
+#define USB_MSC_REQUEST_GET_MAX_LUN     0xFE
+
 /* Misc class, used with interface association descriptors */
 #define USB_MISC_SUBCLASS_COMMON        0x02
 #define USB_MISC_PROTOCOL_IAD           0x01

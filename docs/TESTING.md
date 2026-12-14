@@ -56,6 +56,22 @@ as the host.
   restarting discovery, and restarting with the link.
 * **Telnet console:** the input ring, the IAC filter and option
   negotiation (RFC 1143, including a DONT refusing the device's offer).
+* **Mass storage:** enumeration and GET_MAX_LUN; INQUIRY (with the
+  allocation length and the serial number page), READ CAPACITY, READ
+  FORMAT CAPACITIES, MODE SENSE(6) and (10); READ and WRITE round trips;
+  the thirteen cases of BOT 6.7, each through to its CSW and residue; an
+  invalid CBW held halted through CLEAR_FEATURE until the class reset;
+  unknown command, LBA out of range, wrong LUN, read error part-way
+  through, write protect; a medium that holds packets busy; UNIT
+  ATTENTION on insertion, once; host and application eject, PREVENT
+  ALLOW.
+* **Flash disk** (on RAM with NOR rules, `msc_flash_fake.c`): FAT12 format
+  of a blank disk and not of a used one; refusal of a disk over the
+  program; write-back skipped when unchanged, programmed without erase,
+  erased otherwise; reads served from the cache; switching sectors; idle
+  write-back; FUA; a program failure and a refused lockout reported by
+  SYNCHRONIZE CACHE; write-back before an orderly reboot; format after
+  eject; no erase or program outside the lockout.
 * **ncm_http's `http_server.c`:** requests split at every byte; bare LF and
   CRLF; query strings; 404, `HEAD` and 405; over-long paths rejected rather
   than truncated; a client that never finishes its headers; responses
@@ -72,6 +88,13 @@ harness builds without `PICO_RP2040`) and the double-buffered OUT resync
 
 Everything runs clean under AddressSanitizer and UBSan, which is the real
 check behind the malformed-block, malformed-DHCP and truncation cases.
+
+The mass storage and flash disk tests were checked the same way: nineteen
+faults, from a halt that discards queued data to a sector switch that
+drops the cache, each caught (one by AddressSanitizer rather than a
+check). The FAT12 layout was also checked outside the suite: images
+formatted at 64 KB, 512 KB, 1, 4 and 8 MB pass `fsck.fat -n`, and mtools
+copies a file onto each.
 
 Every HTTP server test has been seen to fail: faults were introduced into
 `http_server.c` one at a time and the suite run against each. That found

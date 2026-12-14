@@ -25,6 +25,9 @@
 #include "pico_usb/usb_hid.h"
 #include "pico_usb/usb_ms_os.h"
 #include "pico_usb/usb_ncm.h"
+#include "pico_usb/usb_msc.h"
+#include "pico_usb/usb_msc_flash.h"
+#include "msc_flash_fake.h"
 #include "pico_usb/usb_std.h"
 
 /* examples/ncm_http's HTTP logic, which has no lwIP and no SDK in it so
@@ -6721,6 +6724,947 @@ TEST(test_http_stats_follow_the_route) {
     http_test_reset();
 }
 
+/* ------------------------------------------------------------------------- */
+/* Mass storage                                                              */
+/* ------------------------------------------------------------------------- */
+
+/* The function alone: interface 0, bulk endpoint pair 1 */
+#define MSC_EP                  1
+#define MSC_INTERFACE           0
+#define RAM_DISK_BLOCKS         64
+#define BLOCK                   USB_MSC_BLOCK_SIZE
+
+/* Where the flash disk lands in the fake flash: below three reserved
+ * sectors at the top */
+#define FLASH_DISK_OFFSET       (FAKE_FLASH_SIZE - 3u * 4096u - PICO_USB_MSC_FLASH_SIZE)
+
+static usb_msc_t msc;
+static usb_msc_flash_t flash_disk;
+
+/* A write-through medium in RAM, which can be told to be busy or to fail */
+static struct {
+    uint8_t blocks[RAM_DISK_BLOCKS][BLOCK];
+    uint32_t busy_every;            /* every n-th write call is BUSY until task() */
+    bool busy_pending;
+    uint32_t write_calls;
+    uint32_t task_calls;
+    int32_t read_error_lba;         /* -1 for none */
+} ram_disk;
+
+static bool ram_read(void *context, uint32_t lba, uint16_t offset, uint8_t *buf, uint16_t len) {
+    (void) context;
+
+    if ((int32_t) lba == ram_disk.read_error_lba) {
+        return false;
+    }
+
+    memcpy(buf, ram_disk.blocks[lba] + offset, len);
+    return true;
+}
+
+static usb_msc_io_t ram_write(void *context, uint32_t lba, uint16_t offset, const uint8_t *data, uint16_t len) {
+    (void) context;
+    ram_disk.write_calls++;
+
+    if (ram_disk.busy_every != 0 && ram_disk.write_calls % ram_disk.busy_every == 0) {
+        ram_disk.busy_pending = true;
+    }
+
+    if (ram_disk.busy_pending) {
+        return USB_MSC_IO_BUSY;
+    }
+
+    memcpy(ram_disk.blocks[lba] + offset, data, len);
+    return USB_MSC_IO_DONE;
+}
+
+static bool ram_task(void *context, bool flush) {
+    (void) context;
+    (void) flush;
+    ram_disk.task_calls++;
+    ram_disk.busy_pending = false;
+    return true;
+}
+
+static const usb_msc_medium_ops_t ram_ops = { .read = ram_read, .write = ram_write, .task = ram_task };
+
+static void ram_medium(usb_msc_medium_t *medium, bool read_only) {
+    memset(&ram_disk, 0, sizeof(ram_disk));
+    ram_disk.read_error_lba = -1;
+
+    medium->ops = &ram_ops;
+    medium->context = NULL;
+    medium->block_count = RAM_DISK_BLOCKS;
+    medium->read_only = read_only;
+}
+
+static const usb_msc_config_t msc_config = {
+    .name = "Test disk",
+    .vendor = "Serialcm",
+    .product = "Host test disk",
+    .revision = "1.0",
+    .serial = "E66038B713849D31",
+};
+
+static const usb_device_config_t msc_device_config = {
+    .vendor_id = 0x2E8A,
+    .product_id = 0x0015,
+    .device_version = 0x0100,
+    .manufacturer = "Serialcomms",
+    .product = "MSC test",
+    .max_power_ma = 100,
+};
+
+static void msc_reset_state(void) {
+    memset(&events, 0, sizeof(events));
+    sim_reset();
+    memset(&usb_device, 0, sizeof(usb_device));
+}
+
+/* medium NULL: start with none */
+static void bring_up_msc(const usb_msc_medium_t *medium) {
+    msc_reset_state();
+
+    usb_msc_init(&msc, &msc_config);
+    if (medium != NULL) {
+        usb_msc_insert(&msc, medium);
+    }
+    usb_device_init(&msc_device_config);
+    CHECK_EQ(enumerate(), SIM_OK);
+}
+
+static void bring_up_ram_disk(bool read_only) {
+    usb_msc_medium_t medium;
+
+    ram_medium(&medium, read_only);
+    bring_up_msc(&medium);
+}
+
+static void bring_up_flash_disk(void) {
+    usb_msc_medium_t medium;
+
+    fake_flash_reset();
+    CHECK(usb_msc_flash_init(&flash_disk));
+    usb_msc_flash_medium(&flash_disk, &medium);
+    bring_up_msc(&medium);
+}
+
+/* ---- the host's side of Bulk-Only Transport ---- */
+
+typedef struct {
+    sim_result_t result;            /* SIM_OK unless the transport broke */
+    uint8_t status;                 /* bCSWStatus */
+    uint32_t residue;
+    uint32_t data_len;              /* data-in bytes received */
+    bool data_stalled;              /* the data endpoint halted */
+} bot_result_t;
+
+static uint8_t bot_data[8192];
+static uint32_t bot_tag = 0x1000;
+
+/* As the main loop would, between the host's retries */
+static void msc_main_loop(void) {
+    usb_msc_task(&msc);
+}
+
+static sim_result_t msc_send(const uint8_t *packet, uint16_t len) {
+    for (int attempt = 0; attempt < 100; attempt++) {
+        sim_result_t result = sim_out_send(MSC_EP, packet, len);
+
+        if (result != SIM_NAK) {
+            return result;
+        }
+        msc_main_loop();
+    }
+    return SIM_NAK;
+}
+
+static sim_result_t msc_receive(uint8_t *packet, uint16_t *len) {
+    for (int attempt = 0; attempt < 100; attempt++) {
+        sim_result_t result = sim_in_poll(MSC_EP, packet, len);
+
+        if (result != SIM_NAK) {
+            return result;
+        }
+        msc_main_loop();
+    }
+    return SIM_NAK;
+}
+
+static sim_result_t msc_clear_halt(bool in) {
+    sim_result_t result = sim_control(0x02, USB_REQUEST_CLEAR_FEATURE, USB_FEATURE_ENDPOINT_HALT,
+                                      (uint16_t) ((in ? 0x80 : 0x00) | MSC_EP), NULL, 0, NULL, 0, NULL);
+
+    sim_reset_endpoint_toggle(MSC_EP, in);
+    return result;
+}
+
+static void put_le32_test(uint8_t *p, uint32_t value) {
+    p[0] = (uint8_t) value;
+    p[1] = (uint8_t) (value >> 8);
+    p[2] = (uint8_t) (value >> 16);
+    p[3] = (uint8_t) (value >> 24);
+}
+
+static uint32_t get_le32_test(const uint8_t *p) {
+    return (uint32_t) p[0] | ((uint32_t) p[1] << 8) | ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+static uint32_t get_be32_test(const uint8_t *p) {
+    return ((uint32_t) p[0] << 24) | ((uint32_t) p[1] << 16) | ((uint32_t) p[2] << 8) | p[3];
+}
+
+static void build_cbw(uint8_t *cbw, uint32_t tag, uint32_t length, bool in, const uint8_t *cb, uint8_t cb_len,
+                      uint8_t lun) {
+    memset(cbw, 0, 31);
+    put_le32_test(cbw, 0x43425355u);
+    put_le32_test(cbw + 4, tag);
+    put_le32_test(cbw + 8, length);
+    cbw[12] = in ? 0x80 : 0x00;
+    cbw[13] = lun;
+    cbw[14] = cb_len;
+    memcpy(cbw + 15, cb, cb_len);
+}
+
+static void bot_data_in(bot_result_t *r, uint32_t length) {
+    uint8_t packet[64];
+    uint16_t len;
+
+    while (r->data_len < length) {
+        sim_result_t result = msc_receive(packet, &len);
+
+        if (result == SIM_STALL) {
+            r->data_stalled = true;
+            msc_clear_halt(true);
+            return;
+        }
+        if (result != SIM_OK) {
+            r->result = result;
+            return;
+        }
+
+        memcpy(bot_data + r->data_len, packet, len);
+        r->data_len += len;
+
+        if (len < 64) {
+            return;                         /* a short packet ends it */
+        }
+    }
+}
+
+static void bot_data_out(bot_result_t *r, uint32_t length, const uint8_t *data) {
+    for (uint32_t sent = 0; sent < length;) {
+        uint16_t chunk = (uint16_t) (length - sent < 64 ? length - sent : 64);
+        sim_result_t result = msc_send(data + sent, chunk);
+
+        if (result == SIM_STALL) {
+            r->data_stalled = true;
+            msc_clear_halt(false);
+            return;
+        }
+        if (result != SIM_OK) {
+            r->result = result;
+            return;
+        }
+        sent += chunk;
+    }
+}
+
+/* The CSW, after clearing a halted IN endpoint once (BOT 5.3.3) */
+static void bot_status(bot_result_t *r, uint32_t tag) {
+    uint8_t packet[64];
+    uint16_t len;
+    sim_result_t result = msc_receive(packet, &len);
+
+    if (result == SIM_STALL) {
+        r->data_stalled = true;
+        msc_clear_halt(true);
+        result = msc_receive(packet, &len);
+    }
+
+    if (result != SIM_OK || len != 13 || get_le32_test(packet) != 0x53425355u || get_le32_test(packet + 4) != tag) {
+        r->result = SIM_ERROR;
+        return;
+    }
+
+    r->status = packet[12];
+    r->residue = get_le32_test(packet + 8);
+}
+
+static bot_result_t bot_lun(const uint8_t *cb, uint8_t cb_len, uint32_t length, bool in, const uint8_t *out_data,
+                            uint8_t lun) {
+    bot_result_t r = { .result = SIM_OK };
+    uint8_t cbw[31];
+    uint32_t tag = bot_tag++;
+
+    build_cbw(cbw, tag, length, in, cb, cb_len, lun);
+    r.result = msc_send(cbw, sizeof cbw);
+    if (r.result != SIM_OK) {
+        return r;
+    }
+
+    if (length > 0 && in) {
+        bot_data_in(&r, length);
+    } else if (length > 0 && out_data != NULL) {
+        bot_data_out(&r, length, out_data);
+    }
+
+    if (r.result == SIM_OK) {
+        bot_status(&r, tag);
+    }
+
+    return r;
+}
+
+static bot_result_t bot(const uint8_t *cb, uint8_t cb_len, uint32_t length, bool in, const uint8_t *out_data) {
+    return bot_lun(cb, cb_len, length, in, out_data, 0);
+}
+
+/* ---- SCSI from the host ---- */
+
+static bot_result_t scsi_test_unit_ready(void) {
+    static const uint8_t cb[6] = { 0x00 };
+    return bot(cb, sizeof cb, 0, false, NULL);
+}
+
+typedef struct {
+    uint8_t key, code, qualifier;
+} sense_t;
+
+static sense_t scsi_request_sense(void) {
+    static const uint8_t cb[6] = { 0x03, 0, 0, 0, 18, 0 };
+    bot_result_t r = bot(cb, sizeof cb, 18, true, NULL);
+    sense_t sense = { 0xEE, 0xEE, 0xEE };
+
+    if (r.result == SIM_OK && r.status == 0 && r.data_len == 18) {
+        sense.key = bot_data[2] & 0x0F;
+        sense.code = bot_data[12];
+        sense.qualifier = bot_data[13];
+    }
+    return sense;
+}
+
+#define CHECK_SENSE(k, c, q) do { \
+        sense_t s_ = scsi_request_sense(); \
+        CHECK_EQ(s_.key, (k)); CHECK_EQ(s_.code, (c)); CHECK_EQ(s_.qualifier, (q)); \
+    } while (0)
+
+static void block_cdb(uint8_t *cb, uint8_t opcode, uint32_t lba, uint16_t count) {
+    memset(cb, 0, 10);
+    cb[0] = opcode;
+    cb[2] = (uint8_t) (lba >> 24);
+    cb[3] = (uint8_t) (lba >> 16);
+    cb[4] = (uint8_t) (lba >> 8);
+    cb[5] = (uint8_t) lba;
+    cb[7] = (uint8_t) (count >> 8);
+    cb[8] = (uint8_t) count;
+}
+
+static bot_result_t scsi_read(uint32_t lba, uint16_t count) {
+    uint8_t cb[10];
+
+    block_cdb(cb, 0x28, lba, count);
+    return bot(cb, sizeof cb, (uint32_t) count * BLOCK, true, NULL);
+}
+
+static bot_result_t scsi_write(uint32_t lba, uint16_t count, const uint8_t *data) {
+    uint8_t cb[10];
+
+    block_cdb(cb, 0x2A, lba, count);
+    return bot(cb, sizeof cb, (uint32_t) count * BLOCK, false, data);
+}
+
+static bot_result_t scsi_synchronize_cache(void) {
+    uint8_t cb[10];
+
+    block_cdb(cb, 0x35, 0, 0);
+    return bot(cb, sizeof cb, 0, false, NULL);
+}
+
+static bot_result_t scsi_start_stop(uint8_t bits) {
+    uint8_t cb[6] = { 0x1B, 0, 0, 0, bits, 0 };
+    return bot(cb, sizeof cb, 0, false, NULL);
+}
+
+static bot_result_t scsi_prevent_removal(bool prevent) {
+    uint8_t cb[6] = { 0x1E, 0, 0, 0, prevent ? 1 : 0, 0 };
+    return bot(cb, sizeof cb, 0, false, NULL);
+}
+
+static void fill_pattern(uint8_t *buf, uint32_t len, uint8_t seed) {
+    for (uint32_t i = 0; i < len; i++) {
+        buf[i] = (uint8_t) (seed + i * 7 + (i >> 9));
+    }
+}
+
+/* ---- tests ---- */
+
+TEST(test_msc_enumeration) {
+    int interfaces = 0, endpoints = 0, iads = 0;
+    uint16_t total;
+
+    bring_up_ram_disk(false);
+
+    CHECK_EQ(sim_get_descriptor(USB_DESCRIPTOR_TYPE_CONFIGURATION, 0, 255, reply, sizeof(reply), &reply_len), SIM_OK);
+    total = reply_le16(2);
+    walk_configuration(reply, total, &interfaces, &endpoints, &iads);
+    CHECK_EQ(interfaces, 1);
+    CHECK_EQ(endpoints, 2);
+    CHECK_EQ(iads, 0);
+
+    /* interface descriptor follows the 9-byte configuration descriptor */
+    CHECK_EQ(reply[9 + 5], USB_CLASS_MASS_STORAGE);
+    CHECK_EQ(reply[9 + 6], USB_MSC_SUBCLASS_SCSI);
+    CHECK_EQ(reply[9 + 7], USB_MSC_PROTOCOL_BOT);
+    CHECK_EQ(reply[18 + 2], 0x80 | MSC_EP);
+    CHECK_EQ(reply[18 + 3], USB_TRANSFER_TYPE_BULK);
+    CHECK_EQ(reply[25 + 2], MSC_EP);
+
+    CHECK_EQ(sim_control(0xA1, USB_MSC_REQUEST_GET_MAX_LUN, 0, MSC_INTERFACE, NULL, 1, reply, sizeof(reply),
+                         &reply_len), SIM_OK);
+    CHECK_EQ(reply_len, 1);
+    CHECK_EQ(reply[0], 0);
+}
+
+TEST(test_msc_inquiry_and_capacity) {
+    uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    uint8_t capacity[10] = { 0x25 };
+    uint8_t format_capacities[10] = { 0x23, 0, 0, 0, 0, 0, 0, 0, 12, 0 };
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+
+    r = bot(inquiry, sizeof inquiry, 36, true, NULL);
+    CHECK_EQ(r.result, SIM_OK);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 36);
+    CHECK_EQ(bot_data[0], 0x00);
+    CHECK_EQ(bot_data[1], 0x80);                    /* removable */
+    CHECK(memcmp(bot_data + 8, "Serialcm", 8) == 0);
+    CHECK(memcmp(bot_data + 16, "Host test disk  ", 16) == 0);
+    CHECK(memcmp(bot_data + 32, "1.0 ", 4) == 0);
+
+    /* allocation length cuts the reply */
+    inquiry[4] = 5;
+    r = bot(inquiry, sizeof inquiry, 5, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 5);
+
+    /* unit serial number page */
+    inquiry[1] = 1;
+    inquiry[2] = 0x80;
+    inquiry[4] = 64;
+    r = bot(inquiry, sizeof inquiry, 64, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 20);
+    CHECK(memcmp(bot_data + 4, "E66038B713849D31", 16) == 0);
+
+    r = bot(capacity, sizeof capacity, 8, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 8);
+    CHECK_EQ(get_be32_test(bot_data), RAM_DISK_BLOCKS - 1);
+    CHECK_EQ(get_be32_test(bot_data + 4), BLOCK);
+
+    r = bot(format_capacities, sizeof format_capacities, 12, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 12);
+    CHECK_EQ(get_be32_test(bot_data + 4), RAM_DISK_BLOCKS);
+    CHECK_EQ(bot_data[8], 0x02);                    /* formatted media */
+
+    r = scsi_test_unit_ready();
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(usb_msc_get_stats(&msc)->commands, 6);
+}
+
+TEST(test_msc_read_write_round_trip) {
+    static uint8_t data[3 * BLOCK];
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+    fill_pattern(data, sizeof data, 0x31);
+
+    r = scsi_write(5, 3, data);
+    CHECK_EQ(r.result, SIM_OK);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.residue, 0);
+    CHECK(memcmp(ram_disk.blocks[5], data, sizeof data) == 0);
+
+    r = scsi_read(5, 3);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, sizeof data);
+    CHECK(memcmp(bot_data, data, sizeof data) == 0);
+
+    CHECK_EQ(usb_msc_get_stats(&msc)->blocks_written, 3);
+    CHECK_EQ(usb_msc_get_stats(&msc)->blocks_read, 3);
+}
+
+TEST(test_msc_no_medium) {
+    uint8_t capacity[10] = { 0x25 };
+    bot_result_t r;
+
+    bring_up_msc(NULL);
+
+    r = scsi_test_unit_ready();
+    CHECK_EQ(r.status, 1);
+    CHECK_SENSE(0x02, 0x3A, 0x00);
+
+    r = bot(capacity, sizeof capacity, 8, true, NULL);
+    CHECK_EQ(r.status, 1);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.residue, 8);
+}
+
+TEST(test_msc_insert_reports_unit_attention_once) {
+    usb_msc_medium_t medium;
+    bot_result_t r;
+
+    bring_up_msc(NULL);
+    ram_medium(&medium, false);
+    usb_msc_insert(&msc, &medium);
+
+    r = scsi_test_unit_ready();
+    CHECK_EQ(r.status, 1);
+    CHECK_SENSE(0x06, 0x28, 0x00);
+
+    r = scsi_test_unit_ready();
+    CHECK_EQ(r.status, 0);
+}
+
+/* BOT 6.7: what each disagreement between host and device ends in */
+TEST(test_msc_thirteen_cases) {
+    static uint8_t data[2 * BLOCK];
+    uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    uint8_t tur[6] = { 0x00 };
+    uint8_t cb[10];
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+    fill_pattern(data, sizeof data, 0x55);
+
+    /* Hi > Di (case 5): 36 bytes, IN halted, residue */
+    r = bot(inquiry, sizeof inquiry, 64, true, NULL);
+    CHECK_EQ(r.result, SIM_OK);
+    CHECK_EQ(r.data_len, 36);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.residue, 28);
+
+    /* Hn < Di (case 2) */
+    r = bot(inquiry, sizeof inquiry, 0, true, NULL);
+    CHECK_EQ(r.status, 2);
+
+    /* Ho <> Di (case 10): OUT halted */
+    r = bot(inquiry, sizeof inquiry, 36, false, data);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.status, 2);
+
+    /* Hi > Dn (case 4) */
+    r = bot(tur, sizeof tur, 8, true, NULL);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.residue, 8);
+
+    /* Ho > Do (case 9): one block taken, the rest refused */
+    block_cdb(cb, 0x2A, 1, 1);
+    r = bot(cb, sizeof cb, 2 * BLOCK, false, data);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.residue, BLOCK);
+    CHECK(memcmp(ram_disk.blocks[1], data, BLOCK) == 0);
+
+    /* Hi < Di (case 7): the host's share, then phase error */
+    block_cdb(cb, 0x28, 1, 2);
+    r = bot(cb, sizeof cb, BLOCK, true, NULL);
+    CHECK_EQ(r.data_len, BLOCK);
+    CHECK_EQ(r.status, 2);
+
+    /* Hi <> Do (case 8): IN halted */
+    block_cdb(cb, 0x2A, 1, 1);
+    r = bot(cb, sizeof cb, BLOCK, true, NULL);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.data_len, 0);
+    CHECK_EQ(r.status, 2);
+
+    CHECK_EQ(usb_msc_get_stats(&msc)->phase_errors, 4);
+
+    /* and the transport still works */
+    r = scsi_test_unit_ready();
+    CHECK_EQ(r.status, 0);
+}
+
+TEST(test_msc_invalid_cbw_needs_reset) {
+    uint8_t short_cbw[30] = { 0x55, 0x53, 0x42, 0x43 };
+    uint8_t packet[64];
+    uint16_t len;
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+
+    CHECK_EQ(msc_send(short_cbw, sizeof short_cbw), SIM_OK);
+    CHECK_EQ(sim_in_poll(MSC_EP, packet, &len), SIM_STALL);
+    CHECK_EQ(sim_out_send(MSC_EP, short_cbw, sizeof short_cbw), SIM_STALL);
+    CHECK_EQ(usb_msc_get_stats(&msc)->invalid_cbws, 1);
+
+    /* Clearing the halts is not enough: BOT 6.6.1 wants reset recovery */
+    CHECK_EQ(msc_clear_halt(true), SIM_OK);
+    CHECK_EQ(sim_in_poll(MSC_EP, packet, &len), SIM_STALL);
+
+    CHECK_EQ(sim_control(0x21, USB_MSC_REQUEST_RESET, 0, MSC_INTERFACE, NULL, 0, NULL, 0, NULL), SIM_OK);
+    CHECK_EQ(msc_clear_halt(true), SIM_OK);
+    CHECK_EQ(msc_clear_halt(false), SIM_OK);
+    CHECK_EQ(usb_msc_get_stats(&msc)->resets, 1);
+
+    r = scsi_test_unit_ready();
+    CHECK_EQ(r.result, SIM_OK);
+    CHECK_EQ(r.status, 0);
+}
+
+TEST(test_msc_command_errors) {
+    uint8_t unknown[6] = { 0xFF };
+    static uint8_t data[BLOCK];
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+
+    r = bot(unknown, sizeof unknown, 0, false, NULL);
+    CHECK_EQ(r.status, 1);
+    CHECK_SENSE(0x05, 0x20, 0x00);
+
+    /* last block plus one */
+    r = scsi_read(RAM_DISK_BLOCKS - 1, 2);
+    CHECK_EQ(r.status, 1);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.residue, 2 * BLOCK);
+    CHECK_SENSE(0x05, 0x21, 0x00);
+
+    r = scsi_write(RAM_DISK_BLOCKS, 1, data);
+    CHECK_EQ(r.status, 1);
+    CHECK(r.data_stalled);
+    CHECK_SENSE(0x05, 0x21, 0x00);
+
+    r = bot_lun((const uint8_t[6]) { 0x00 }, 6, 0, false, NULL, 1);
+    CHECK_EQ(r.status, 1);
+    CHECK_SENSE(0x05, 0x25, 0x00);
+
+    /* a sense read is cleared */
+    CHECK_SENSE(0x00, 0x00, 0x00);
+}
+
+TEST(test_msc_read_error_stops_the_data) {
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+    ram_disk.read_error_lba = 10;
+
+    r = scsi_read(8, 4);
+    CHECK_EQ(r.status, 1);
+    CHECK_EQ(r.data_len, 2 * BLOCK);
+    CHECK(r.data_stalled);
+    CHECK_EQ(r.residue, 2 * BLOCK);
+    CHECK_SENSE(0x03, 0x11, 0x00);
+}
+
+TEST(test_msc_write_protect) {
+    uint8_t mode_sense[6] = { 0x1A, 0, 0x3F, 0, 192, 0 };
+    static uint8_t data[BLOCK];
+    bot_result_t r;
+
+    bring_up_ram_disk(true);
+
+    r = scsi_write(0, 1, data);
+    CHECK_EQ(r.status, 1);
+    CHECK(r.data_stalled);
+    CHECK_SENSE(0x07, 0x27, 0x00);
+
+    r = bot(mode_sense, sizeof mode_sense, 192, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 24);
+    CHECK_EQ(bot_data[0], 23);
+    CHECK_EQ(bot_data[2], 0x80);                    /* WP */
+    CHECK_EQ(bot_data[4], 0x08);                    /* caching page */
+    CHECK_EQ(bot_data[6] & 0x04, 0);                /* write-through: no WCE */
+}
+
+TEST(test_msc_busy_medium_holds_packets) {
+    static uint8_t data[4 * BLOCK];
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+    ram_disk.busy_every = 5;
+    fill_pattern(data, sizeof data, 0x77);
+
+    r = scsi_write(20, 4, data);
+    CHECK_EQ(r.result, SIM_OK);
+    CHECK_EQ(r.status, 0);
+    CHECK(memcmp(ram_disk.blocks[20], data, sizeof data) == 0);
+    CHECK(ram_disk.task_calls >= 6);
+}
+
+TEST(test_msc_eject_and_load) {
+    bot_result_t r;
+
+    bring_up_ram_disk(false);
+
+    CHECK_EQ(scsi_prevent_removal(true).status, 0);
+    r = scsi_start_stop(0x02);                      /* LoEj, stop */
+    CHECK_EQ(r.status, 1);
+    CHECK_SENSE(0x05, 0x53, 0x02);
+    CHECK(usb_msc_present(&msc));
+
+    CHECK_EQ(scsi_prevent_removal(false).status, 0);
+    r = scsi_start_stop(0x02);
+    CHECK_EQ(r.status, 0);
+    CHECK(!usb_msc_present(&msc));
+    CHECK(usb_msc_ejected_by_host(&msc));
+    CHECK_EQ(scsi_test_unit_ready().status, 1);
+    CHECK_SENSE(0x02, 0x3A, 0x00);
+
+    r = scsi_start_stop(0x03);                      /* LoEj, start */
+    CHECK_EQ(r.status, 0);
+    CHECK(usb_msc_present(&msc));
+    CHECK_EQ(scsi_test_unit_ready().status, 0);
+}
+
+TEST(test_msc_application_eject_and_insert) {
+    usb_msc_medium_t medium;
+
+    bring_up_ram_disk(false);
+
+    CHECK(usb_msc_eject(&msc));
+    CHECK_EQ(scsi_test_unit_ready().status, 1);
+    CHECK_SENSE(0x02, 0x3A, 0x00);
+
+    /* the host cannot load what the application took out */
+    CHECK_EQ(scsi_start_stop(0x03).status, 0);
+    CHECK(!usb_msc_present(&msc));
+
+    ram_medium(&medium, false);
+    usb_msc_insert(&msc, &medium);
+    CHECK_EQ(scsi_test_unit_ready().status, 1);
+    CHECK_SENSE(0x06, 0x28, 0x00);
+    CHECK_EQ(scsi_test_unit_ready().status, 0);
+}
+
+/* ---- the flash disk ---- */
+
+TEST(test_msc_flash_formats_a_blank_disk) {
+    const uint8_t *flash;
+    bot_result_t r;
+
+    bring_up_flash_disk();
+    CHECK(usb_msc_flash_was_formatted(&flash_disk));
+    CHECK_EQ(usb_msc_flash_offset(&flash_disk), FLASH_DISK_OFFSET);
+    CHECK_EQ(fake_flash_counts()->outside_execute, 0);
+    CHECK_EQ(fake_flash_counts()->erases, 0);       /* blank: programmed only */
+
+    flash = fake_flash_bytes(FLASH_DISK_OFFSET);
+    CHECK_EQ(flash[510], 0x55);
+    CHECK_EQ(flash[511], 0xAA);
+
+    /* read through the host's side as well */
+    r = scsi_read(0, 8);
+    CHECK_EQ(r.status, 0);
+    CHECK(memcmp(bot_data + 54, "FAT12   ", 8) == 0);
+    CHECK(memcmp(bot_data + 43, "PICO       ", 11) == 0);
+    CHECK_EQ(bot_data[11] | bot_data[12] << 8, 512);
+    CHECK_EQ(bot_data[13], 1);                      /* blocks per cluster */
+    CHECK_EQ(bot_data[19] | bot_data[20] << 8, PICO_USB_MSC_FLASH_SIZE / BLOCK);
+    CHECK_EQ(bot_data[22], 3);                      /* blocks per FAT */
+
+    /* FATs at blocks 1 and 4, root directory at 7 with the label */
+    CHECK_EQ(bot_data[1 * BLOCK + 0], 0xF8);
+    CHECK_EQ(bot_data[1 * BLOCK + 2], 0xFF);
+    CHECK_EQ(bot_data[4 * BLOCK + 0], 0xF8);
+    CHECK(memcmp(bot_data + 7 * BLOCK, "PICO       ", 11) == 0);
+    CHECK_EQ(bot_data[7 * BLOCK + 11], 0x08);
+
+    /* a disk with data on it is left alone */
+    flash_disk.formatted = false;
+    CHECK(usb_msc_flash_init(&flash_disk));
+    CHECK(!usb_msc_flash_was_formatted(&flash_disk));
+}
+
+TEST(test_msc_flash_refuses_a_disk_over_the_program) {
+    usb_msc_medium_t medium;
+
+    fake_flash_reset();
+    fake_flash_set_program_end(FLASH_DISK_OFFSET + 1);
+    CHECK(!usb_msc_flash_init(&flash_disk));
+
+    usb_msc_flash_medium(&flash_disk, &medium);
+    CHECK(medium.ops == NULL);
+    CHECK_EQ(fake_flash_counts()->pages_programmed, 0);
+}
+
+TEST(test_msc_flash_write_back_skips_what_it_can) {
+    static uint8_t data[BLOCK];
+    const usb_msc_flash_stats_t *stats;
+    bot_result_t r;
+
+    bring_up_flash_disk();
+    stats = usb_msc_flash_get_stats(&flash_disk);
+    memset(data, 0x5A, sizeof data);
+
+    /* blank sector: programmed without an erase */
+    CHECK_EQ(scsi_write(200, 1, data).status, 0);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 200 * BLOCK)[0] == 0xFF);    /* still cached */
+    r = scsi_synchronize_cache();
+    CHECK_EQ(r.status, 0);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 200 * BLOCK), data, BLOCK) == 0);
+    CHECK_EQ(stats->program_only, 1 + 5);           /* and the five of the format */
+    CHECK_EQ(stats->erases, 0);
+
+    /* the same again: nothing to do */
+    CHECK_EQ(scsi_write(200, 1, data).status, 0);
+    CHECK_EQ(scsi_synchronize_cache().status, 0);
+    CHECK_EQ(stats->unchanged, 1);
+    CHECK_EQ(stats->erases, 0);
+
+    /* 0 bits back to 1: erase */
+    memset(data, 0xA5, sizeof data);
+    CHECK_EQ(scsi_write(200, 1, data).status, 0);
+    CHECK_EQ(scsi_synchronize_cache().status, 0);
+    CHECK_EQ(stats->erases, 1);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 200 * BLOCK), data, BLOCK) == 0);
+    CHECK_EQ(fake_flash_counts()->outside_execute, 0);
+}
+
+TEST(test_msc_flash_reads_see_the_cache) {
+    static uint8_t data[2 * BLOCK];
+    bot_result_t r;
+
+    bring_up_flash_disk();
+    fill_pattern(data, sizeof data, 0x12);
+
+    CHECK_EQ(scsi_write(300, 2, data).status, 0);
+    r = scsi_read(300, 2);
+    CHECK_EQ(r.status, 0);
+    CHECK(memcmp(bot_data, data, sizeof data) == 0);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 300 * BLOCK)[0] == 0xFF);
+}
+
+TEST(test_msc_flash_another_sector_writes_back_the_first) {
+    static uint8_t first[BLOCK];
+    static uint8_t second[BLOCK];
+
+    bring_up_flash_disk();
+    fill_pattern(first, BLOCK, 0x01);
+    fill_pattern(second, BLOCK, 0x02);
+
+    CHECK_EQ(scsi_write(200, 1, first).status, 0);
+    CHECK_EQ(scsi_write(300, 1, second).status, 0);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 200 * BLOCK), first, BLOCK) == 0);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 300 * BLOCK)[0] == 0xFF);
+
+    /* a write spanning two sectors (blocks 7 and 8 of sector 37 / 38) */
+    static uint8_t spanning[2 * BLOCK];
+    fill_pattern(spanning, sizeof spanning, 0x03);
+    CHECK_EQ(scsi_write(303, 2, spanning).status, 0);
+    CHECK_EQ(scsi_synchronize_cache().status, 0);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 300 * BLOCK), second, BLOCK) == 0);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 303 * BLOCK), spanning, sizeof spanning) == 0);
+}
+
+TEST(test_msc_flash_idle_write_back) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x3C, sizeof data);
+
+    CHECK_EQ(scsi_write(400, 1, data).status, 0);
+    usb_msc_task(&msc);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 400 * BLOCK)[0] == 0xFF);
+
+    sim_advance_time_us(PICO_USB_MSC_IDLE_FLUSH_MS * 1000u);
+    usb_msc_task(&msc);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 400 * BLOCK), data, BLOCK) == 0);
+    CHECK_EQ(usb_msc_get_stats(&msc)->flushes, 1);
+}
+
+TEST(test_msc_flash_write_error_reported_by_sync) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x00, sizeof data);
+    fake_flash_fail_programs(true);
+
+    CHECK_EQ(scsi_write(500, 1, data).status, 0);
+    CHECK_EQ(scsi_synchronize_cache().status, 1);
+    CHECK_SENSE(0x03, 0x0C, 0x00);
+    CHECK_EQ(usb_msc_flash_get_stats(&flash_disk)->write_errors, 1);
+    CHECK_EQ(usb_msc_get_stats(&msc)->flush_errors, 1);
+}
+
+TEST(test_msc_flash_write_fails_without_lockout) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x00, sizeof data);
+    fake_flash_refuse_execute(true);
+
+    CHECK_EQ(scsi_write(500, 1, data).status, 0);
+    CHECK_EQ(scsi_synchronize_cache().status, 1);
+    CHECK_SENSE(0x03, 0x0C, 0x00);
+    CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 500 * BLOCK)[0] == 0xFF);
+}
+
+TEST(test_msc_flash_write_through_with_fua) {
+    static uint8_t data[BLOCK];
+    uint8_t cb[10];
+    bot_result_t r;
+
+    bring_up_flash_disk();
+    memset(data, 0x42, sizeof data);
+
+    block_cdb(cb, 0x2A, 600, 1);
+    cb[1] = 0x08;                                   /* FUA */
+    r = bot(cb, sizeof cb, BLOCK, false, data);
+    CHECK_EQ(r.status, 0);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 600 * BLOCK), data, BLOCK) == 0);
+}
+
+TEST(test_msc_flash_mode_sense_reports_write_cache) {
+    uint8_t mode_sense[10] = { 0x5A, 0, 0x08, 0, 0, 0, 0, 0, 64, 0 };
+    bot_result_t r;
+
+    bring_up_flash_disk();
+
+    r = bot(mode_sense, sizeof mode_sense, 64, true, NULL);
+    CHECK_EQ(r.status, 0);
+    CHECK_EQ(r.data_len, 28);
+    CHECK_EQ(bot_data[1], 26);
+    CHECK_EQ(bot_data[8], 0x08);
+    CHECK_EQ(bot_data[10] & 0x04, 0x04);            /* WCE */
+}
+
+TEST(test_msc_flash_reboot_writes_back_first) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x24, sizeof data);
+
+    CHECK_EQ(scsi_write(700, 1, data).status, 0);
+    usb_device_reboot(false);
+    CHECK_EQ(sim_reboot()->count, 1);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 700 * BLOCK), data, BLOCK) == 0);
+}
+
+TEST(test_msc_flash_format_after_eject) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x00, sizeof data);
+
+    /* scribble over the boot block, then format it back */
+    CHECK_EQ(scsi_write(0, 1, data).status, 0);
+    CHECK(usb_msc_eject(&msc));
+    CHECK_EQ(fake_flash_bytes(FLASH_DISK_OFFSET)[510], 0x00);
+
+    CHECK(usb_msc_flash_format(&flash_disk));
+    CHECK_EQ(fake_flash_bytes(FLASH_DISK_OFFSET)[510], 0x55);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 54), "FAT12   ", 8) == 0);
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -6878,6 +7822,32 @@ int main(void) {
     run_test_http_connection_released_when_the_client_disappears();
     run_test_http_connection_idle_is_noticed();
     run_test_http_stats_follow_the_route();
+
+    run_test_msc_enumeration();
+    run_test_msc_inquiry_and_capacity();
+    run_test_msc_read_write_round_trip();
+    run_test_msc_no_medium();
+    run_test_msc_insert_reports_unit_attention_once();
+    run_test_msc_thirteen_cases();
+    run_test_msc_invalid_cbw_needs_reset();
+    run_test_msc_command_errors();
+    run_test_msc_read_error_stops_the_data();
+    run_test_msc_write_protect();
+    run_test_msc_busy_medium_holds_packets();
+    run_test_msc_eject_and_load();
+    run_test_msc_application_eject_and_insert();
+    run_test_msc_flash_formats_a_blank_disk();
+    run_test_msc_flash_refuses_a_disk_over_the_program();
+    run_test_msc_flash_write_back_skips_what_it_can();
+    run_test_msc_flash_reads_see_the_cache();
+    run_test_msc_flash_another_sector_writes_back_the_first();
+    run_test_msc_flash_idle_write_back();
+    run_test_msc_flash_write_error_reported_by_sync();
+    run_test_msc_flash_write_fails_without_lockout();
+    run_test_msc_flash_write_through_with_fua();
+    run_test_msc_flash_mode_sense_reports_write_cache();
+    run_test_msc_flash_reboot_writes_back_first();
+    run_test_msc_flash_format_after_eject();
 
     printf("\n%d checks, %d failed\n", checks_run, checks_failed);
 

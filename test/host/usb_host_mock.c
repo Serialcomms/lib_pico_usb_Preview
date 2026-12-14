@@ -474,6 +474,16 @@ void sim_reset_endpoint_toggles(uint8_t endpoint_number) {
     sim.expect_data1_out[endpoint_number] = false;
 }
 
+void sim_reset_endpoint_toggle(uint8_t endpoint_number, bool in) {
+    if (in) {
+        sim.next_buffer_in[endpoint_number] = 0;
+        sim.expect_data1_in[endpoint_number] = false;
+    } else {
+        sim.next_buffer_out[endpoint_number] = 0;
+        sim.expect_data1_out[endpoint_number] = false;
+    }
+}
+
 bool sim_endpoint_is_open(uint8_t endpoint_number, bool in) {
     return endpoint_number != 0 && endpoint_enabled(endpoint_number, in);
 }

@@ -208,7 +208,7 @@ check_chip() {
 
     echo "== $chip ($board, $cpu)"
     failed=0
-    for src in "$LIB"/core/*.c "$LIB"/cdc/*.c "$LIB"/hid/*.c "$LIB"/ncm/*.c "$LIB"/multicore/*.c \
+    for src in "$LIB"/core/*.c "$LIB"/cdc/*.c "$LIB"/hid/*.c "$LIB"/ncm/*.c "$LIB"/msc/*.c "$LIB"/multicore/*.c \
                ${LWIP_SOURCES:+"$LWIP_SOURCES"/*.c} ${TELNET_SOURCES:+"$TELNET_SOURCES"/*.c}; do
         [ -f "$src" ] || continue
         if ! clang --target="$target" -mcpu="$cpu" -mthumb -ffreestanding -std=gnu11 -fsyntax-only \
@@ -291,6 +291,11 @@ check_chip() {
                 example_defines="$example_defines -DSSH_SERVER_MDNS=1 -DMDNS_NAME=\"rp2350\""
                 example_defines="$example_defines -DSSH_USER=\"pico\" -DSSH_PASSWORD_SHA256=0x01,0x02"
                 example_defines="$example_defines -DUF2_VERSION=\"V01\" -DDEVICE_VERSION=0x0100"
+                ;;
+            # msc_flash is given what its CMakeLists.txt passes
+            */msc_flash/*.c)
+                example_defines="-DUF2_VERSION=\"V01\" -DDEVICE_VERSION=0x0100"
+                example_defines="$example_defines -DPICO_USB_MAX_CLASS_INSTANCES=2"
                 ;;
             */ssh_client/*.c)
                 [ -n "$SSH_SOURCES" ] || continue

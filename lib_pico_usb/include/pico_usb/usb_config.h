@@ -368,6 +368,35 @@
 #endif
 
 /* ------------------------------------------------------------------------- */
+/* Mass storage (pico_usb_msc, pico_usb_msc_flash)                           */
+/* ------------------------------------------------------------------------- */
+
+/* A write-back medium (the flash disk) is written back once the host has
+ * written nothing for this long. Linux never sends SYNCHRONIZE CACHE to a
+ * USB disk, so this bounds what pulling the cable can lose. */
+#ifndef PICO_USB_MSC_IDLE_FLUSH_MS
+#define PICO_USB_MSC_IDLE_FLUSH_MS          200
+#endif
+
+/* Flash disk size in bytes, a multiple of 4096. It ends just below the
+ * SSH host key sector (pico_usb_ncm_sshd), which is below the Bluetooth
+ * bank and, on RP2350 with A2 support, the sector RP2350-E10 overwrites;
+ * see usb_msc_flash.h. */
+#ifndef PICO_USB_MSC_FLASH_SIZE
+#define PICO_USB_MSC_FLASH_SIZE             (512u * 1024u)
+#endif
+
+/* Format the disk FAT12 when it is found blank (every byte 0xFF) */
+#ifndef PICO_USB_MSC_FLASH_FORMAT_IF_BLANK
+#define PICO_USB_MSC_FLASH_FORMAT_IF_BLANK  1
+#endif
+
+/* Volume label given by that format, at most 11 characters */
+#ifndef PICO_USB_MSC_FLASH_LABEL
+#define PICO_USB_MSC_FLASH_LABEL            "PICO"
+#endif
+
+/* ------------------------------------------------------------------------- */
 /* HID                                                                       */
 /* ------------------------------------------------------------------------- */
 

@@ -11,13 +11,15 @@ Ubuntu and macOS hosts. Sections below expand on tap.
 
 * Device mode only, on the chip's own USB controller.
 * Fully interrupt driven; nothing to poll from the main loop.
-* A reusable core with class drivers on top: CDC/ACM serial, HID and
-  CDC/NCM USB Ethernet. A composite device is two or three `*_init()`
-  calls.
+* A reusable core with class drivers on top: CDC/ACM serial, HID,
+  CDC/NCM USB Ethernet and mass storage. A composite device is two or
+  three `*_init()` calls.
 * Optional TCP/IP over the network class: lwIP with a DHCP client, so the
   host's network configures the device, and a dispatch point that lets the
   application claim frames before lwIP sees them. The device never serves
   DHCP ([DESIGN.md](docs/DESIGN.md), "Why a USB device does not serve DHCP").
+* Optional USB disk in the board's own flash (`pico_usb_msc_flash`),
+  FAT12-formatted on first use, surviving UF2 updates.
 * Optional telnet console in place of a USB serial port
   (`pico_usb_ncm_telnet`), or an SSH console with password login
   (`pico_usb_ncm_sshd`).
@@ -39,6 +41,7 @@ Ubuntu and macOS hosts. Sections below expand on tap.
 | Throughput (`ncm_iperf`) | Ubuntu: 6.6 Mbit/s in, 7.7 Mbit/s out, 68% and 79% of the full-speed USB ceiling |
 | Telnet and raw TCP console (`pico_usb_ncm_telnet`) | `ncm_http` on hardware |
 | SSH client (`pico_usb_ncm_ssh`) | `ssh_client` on RP2040 and RP2350 against OpenSSH |
+| Mass storage and the flash disk (`pico_usb_msc_flash`) | Simulated controller and a RAM flash only; not yet on hardware |
 | SSH console server (`pico_usb_ncm_sshd`) | OpenSSH 9.6 and PuTTY `plink` against the server on a PC (`test/sshd`); not yet on hardware |
 
 Not yet tested: Windows 11, bridged rather than shared host networking,
@@ -54,7 +57,7 @@ warning-free for both chips.
 | Document | Contents |
 |---|---|
 | [USING.md](docs/USING.md) | Adding the library, class APIs, lwIP, configuration options, interrupts and cores |
-| [EXAMPLES.md](docs/EXAMPLES.md) | The seven examples, `ncm_http` options, throughput results |
+| [EXAMPLES.md](docs/EXAMPLES.md) | The nine examples, `ncm_http` options, throughput results |
 | [HOST_SETUP.md](docs/HOST_SETUP.md) | Giving the device the host's network: [Windows](docs/HOST_WINDOWS.md), [Linux](docs/HOST_LINUX.md), [macOS](docs/HOST_MACOS.md) |
 | [HOST_SERVER_ACCESS.md](docs/HOST_SERVER_ACCESS.md) | Reaching a server on the device |
 | [TESTING.md](docs/TESTING.md) | Syntax check and host test suite |
@@ -258,7 +261,8 @@ password prompt and a shell mode.
 
 </details>
 
-HID, raw Ethernet frames and lwIP are in [USING.md](docs/USING.md).
+HID, raw Ethernet frames, lwIP and mass storage are in
+[USING.md](docs/USING.md).
 
 </details>
 
@@ -272,11 +276,13 @@ lib_pico_usb/
   cdc/                  CDC/ACM class driver and stdio binding
   hid/                  HID class driver
   ncm/                  CDC/NCM class driver
+  msc/                  mass storage class driver and the flash disk
   multicore/            usb_device_init_on_core1()
   lwip/                 lwIP netif glue, DHCP client, lwipopts.h
   telnet/               stdio over TCP: telnet or raw
   ssh/                  SSH-2 client (mbedTLS)
-examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf, ssh_client, ssh_server
+examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf, ssh_client, ssh_server,
+                        msc_flash
 test/                   syntax_check.sh and the host test suite
 docs/                   see Documentation above
 ```
@@ -314,7 +320,7 @@ unaffected.
 <summary><b>Licence</b></summary>
 
 BSD-3-Clause, see [LICENSE](LICENSE). No TinyUSB code is used; the stack is
-written from the RP2040 / RP2350 datasheets and the USB, CDC, HID and NCM
-specifications.
+written from the RP2040 / RP2350 datasheets and the USB, CDC, HID, NCM and
+mass storage (BOT, SPC, SBC) specifications.
 
 </details>

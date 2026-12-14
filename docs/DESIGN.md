@@ -792,6 +792,83 @@ than assumed.
 Two sentences in that document account for a day of hardware debugging
 each, and both are recorded there beside the code they caught out.
 
+## Mass storage
+
+One interface (08h / 06h / 50h: SCSI transparent command set over
+Bulk-Only Transport) with a 64 byte bulk pair, no IAD, one logical unit.
+Every host drives it in-box; Windows needs no Microsoft OS descriptor.
+
+### Interrupt for the protocol, thread for the medium
+
+The whole of BOT and SCSI runs in the USB interrupt: CBW in, data, CSW
+out, one 64 byte packet at a time with no transfer buffer. Data comes
+from, and goes to, the medium a packet at a time through `read()` and
+`write()`. What cannot be done in an interrupt is the medium's to defer:
+`write()` returns `USB_MSC_IO_BUSY`, the packet is held with the
+endpoint's ordinary flow control (the host is NAKed), and
+`usb_msc_task()` in the main loop does the slow work and resumes the
+endpoint. A command that must write back before it reports - SYNCHRONIZE
+CACHE, WRITE with FUA, an eject - holds its CSW the same way. Nothing
+blocks, and nothing is copied twice.
+
+The host waits on NAKs for as long as a command's timeout allows (about
+30 s on Linux and Windows), so a main loop that comes round even every
+few hundred milliseconds is enough; one that never calls the task stalls
+every write.
+
+### The thirteen cases
+
+BOT section 6.7 lists thirteen combinations of what the host expects and
+what the device intends. They reduce to two rules in `start_data()` and
+`end_data_phase()`. A data phase in the wrong direction, or one the host
+did not allow for, is a phase error with no data. One longer than the
+host allows gets the host's share and a phase error. One shorter than the
+host expects ends with the host's endpoint halted and the shortfall in
+the CSW's residue. IN is halted only once its queued packets have gone,
+since a halt aborts the buffers. An invalid CBW halts both endpoints until
+the class reset, and a CLEAR_FEATURE before it is undone (BOT 6.6.1).
+
+### The flash medium
+
+A flash sector is 4 KB and a block 512 bytes, so a block write is a
+read-modify-write of a sector. One sector is cached in RAM (4 KB, the
+medium's only buffer). Writing back costs an erase only when it has to:
+a sector compared equal is skipped, and one whose bits only clear is
+programmed page by page without erasing. FAT updates rewriting the same
+FAT sector repeatedly mostly fall into the second case.
+
+Writing back runs inside `flash_safe_execute()`: interrupts off on this
+core, the other core locked out, and the cache therefore still. The
+cache's identity changes only under the USB spin lock, which the
+interrupt holds around each packet's copy. A packet that races a
+write-back marks the cache dirty again after its copy, so it is written
+back next time rather than lost.
+
+There is one cache, not one per open file, so writes alternating between
+sectors - data, FAT, directory - each cost a write-back. That keeps RAM
+at 4 KB; a second cache sector would halve the write-backs for a single
+file copy.
+
+Linux's `usb-storage` sets `skip_ms_page_8` for every disk, so `sd` never
+reads the caching page, assumes write-through, and never sends
+SYNCHRONIZE CACHE (unless the device has the `US_FL_WRITE_CACHE` quirk).
+The idle write-back, `PICO_USB_MSC_IDLE_FLUSH_MS` after the last write, is
+what bounds the loss if the cable is pulled; macOS and Windows sync, and
+the caching page reports WCE so that hosts which read it do too.
+
+### Format
+
+A blank disk (first block all 0xFF) is formatted FAT12 at start-up: no
+MBR, one reserved block, two FATs, the smallest cluster that keeps under
+4085 clusters. Only the first few sectors are written. FAT12 because the
+default disk is 1024 blocks, and FAT16 needs at least 4085 clusters.
+
+### What mass storage does not include
+
+More than one logical unit, READ(12)/WRITE(12) and 16 byte CDBs (a 2 TB
+limit is not reached by flash), MODE SELECT, VERIFY with BYTCHK, and
+UASP. An SD card medium would be a `usb_msc_medium_ops_t` of its own.
+
 ## Microsoft OS descriptors
 
 Windows picks a driver for a function from its class, subclass and protocol
@@ -852,28 +929,19 @@ endpoint closed and reopened that way keeps the DPRAM it had rather than
 taking more, so a host cycling an interface between its settings - which
 `ip link set up` and `down` do on Linux - cannot slowly exhaust it.
 
-Nothing here writes to flash at run time. No configuration is persisted,
-no MAC address is cached in a sector, and no example keeps state across a
-power cycle - the MAC comes from the board's unique ID on every boot, and
-the clock `examples/ncm_ntp` sets lives in the always-on timer rather than
-in flash.
+Two parts of the library write flash: the SSH server stores its host key
+once, before USB starts (`sshd/sshd_storage_flash.c`), and the flash disk
+writes whenever the host does (`msc/usb_msc_flash.c`). Nothing else
+persists anything: the MAC comes from the board's unique ID on every boot,
+the clock `examples/ncm_ntp` sets lives in the always-on timer, and
+`examples/ncm_http` builds its page from readings taken per request.
 
-A web server is the kind of thing that invites persistence. `examples/ncm_http` stores nothing: the page is built from
-readings taken when the request arrived, the connection slots are static
-RAM, and the only state that outlives a restart is the always-on timer,
-which is a counter in silicon and not a sector. It calls no
-`flash_range_program()` and no `flash_range_erase()`. Adding a configuration
-page - a fixed address, a chosen port - would change that.
-
-The practical consequence is that **RP2350-E10 does not apply**:
-that erratum is why the SDK reserves the last flash sector on A2 silicon
-for code that stores data there, and with no `flash_range_program()` or
-`flash_range_erase()` anywhere in the library or the examples there is
-nothing to place. If an application does keep state in flash - a
-cached lease, a configured address - it has to be revisited, and the
-pattern to follow is `PICO_FLASH_BANK_STORAGE_OFFSET` in the SDK's
-`pico/btstack_flash_bank.h`, which keeps clear of the last sector when
-`PICO_RP2350_A2_SUPPORTED` is set.
+Both follow `PICO_FLASH_BANK_STORAGE_OFFSET` in the SDK's
+`pico/btstack_flash_bank.h`, so **RP2350-E10** is covered: on A2 silicon a
+UF2 download also writes the last sector, which is left alone when
+`PICO_RP2350_A2_SUPPORTED` is set. From the top of flash: that sector (A2
+support only), two sectors of Bluetooth storage, the host key sector, then
+the disk.
 
 ## Adding a class
 

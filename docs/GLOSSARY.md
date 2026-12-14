@@ -38,7 +38,9 @@ Abbreviations and terms used across this project's documents.
 | Term | Meaning |
 |---|---|
 | BOS | Binary device Object Store descriptor |
+| BOT | Bulk-Only Transport: mass storage commands, data and status over one bulk pair |
 | BOOTSEL | The Pico's boot ROM mass-storage mode, entered by holding the BOOTSEL button |
+| CBW, CSW | Command Block Wrapper and Command Status Wrapper: BOT's 31 byte command and 13 byte status |
 | CDC | Communications Device Class |
 | CDC-ACM | CDC Abstract Control Model: a USB serial port |
 | CDC-ECM | CDC Ethernet Control Model: the older USB Ethernet class; Windows has no in-box driver for it |
@@ -48,11 +50,18 @@ Abbreviations and terms used across this project's documents.
 | HID | Human Interface Device class |
 | IAD | Interface Association Descriptor: groups interfaces into one function |
 | IN, OUT | Transfer direction as seen from the host: IN is device to host |
+| LBA | Logical block address: a 512 byte block's number on a disk |
+| LUN | Logical unit number: one disk behind a mass storage interface |
+| MSC | Mass Storage Class |
 | NDP | NCM Datagram Pointer: the table locating frames inside an NTB |
 | NTB | NCM Transfer Block: one USB transfer carrying one or more Ethernet frames |
 | PID, VID | USB product and vendor IDs |
+| Residue | How much of the data the CBW announced was not moved, reported in the CSW |
+| SCSI | The command set mass storage carries: INQUIRY, READ(10), WRITE(10) ... |
+| Sense data | Why the last SCSI command failed: key, ASC and ASCQ, read with REQUEST SENSE |
 | SIE | Serial Interface Engine: the USB controller's protocol hardware |
 | SOF | Start of Frame: the host's packet marking each 1 ms frame |
+| UNIT ATTENTION | Sense key telling the host the medium changed; reported once |
 | VBUS | The 5 V USB supply line |
 
 ## Terminal and console
@@ -110,13 +119,16 @@ Abbreviations and terms used across this project's documents.
 | Term | Meaning |
 |---|---|
 | E10, E15 etc. | Chip errata numbers, from each datasheet: RP2040-E15, RP2350-E10 |
+| FAT12 | The FAT file system with 12-bit cluster numbers, for volumes under 4085 clusters |
 | LPOSC | Low-power oscillator |
 | OTP | One-time-programmable memory |
 | POWMAN | RP2350 power manager |
 | RISC-V | The RP2350's alternative CPU cores, built for with `-DPICO_PLATFORM=rp2350-riscv` |
 | RTC | Real-time clock |
+| Sector, page | Flash erase unit (4 KB) and program unit (256 bytes) |
 | SDK | The Raspberry Pi Pico C/C++ SDK |
 | Spin lock | Hardware lock shared by both cores; the library holds one, with interrupts masked, around cross-core ring buffer updates |
 | UF2 | The drag-and-drop firmware file format used in BOOTSEL mode |
+| Write-back | Holding written data in RAM and writing it to flash later |
 | XIP | Execute in place: running code directly from flash |
 | XOSC | Crystal oscillator |

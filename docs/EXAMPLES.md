@@ -23,6 +23,7 @@ Contents:
 6. [ncm_iperf](#6-ncm_iperf)
 7. [ssh_client](#7-ssh_client)
 8. [ssh_server](#8-ssh_server)
+9. [msc_flash](#9-msc_flash)
 
 ---
 
@@ -204,4 +205,48 @@ Configure-time options:
 | `DEVICE_VERSION` | `0x0100` | USB `bcdDevice`; bump to get past a failure Windows has cached |
 
 Size: 181 KB of flash and 93 KB of RAM on RP2040, 166 KB and 94 KB on
+RP2350.
+
+## 9. msc_flash
+
+A USB disk in the board's own flash, with a CDC serial console:
+`pico_usb_msc_flash` ([USING.md](USING.md#14-mass-storage)). The first boot
+finds the disk blank and formats it FAT12, labelled `PICO`; after that it
+keeps its files across reboots and UF2 updates.
+
+```sh
+cd examples/msc_flash
+cmake -B build -DPICO_BOARD=pimoroni_tiny2350 -DPICO_DEFAULT_LED_PIN_INVERTED=1
+cmake --build build
+```
+
+Opening the serial port shows the disk's state; single keys show more:
+
+| Key | Shows or does |
+|---|---|
+| `d` | Disk: state, flash range, size, idle write-back time, command, block and flash counters |
+| `b` | Board: chip, clock, flash map (program, free, disk, reserved), static RAM, firmware |
+| `u` | USB: configured state and address, controller counters |
+| `s` | Write back the cache now |
+| `e`, `i` | Eject the disk from the host's view, and insert it again |
+| `F` | Format: asks for `y`, ejects, writes an empty FAT12, inserts |
+| `r`, `B` | Reboot, or reboot into BOOTSEL; the cache is written back first |
+| `h` | Help |
+
+* **LED.** On while the disk is present, off for a moment on each
+  transfer.
+* **Unmount first.** Eject on the host before `e` or `F`; the device
+  cannot tell whether the host has it mounted.
+* **Write speed.** Each new 4 KB sector written costs an erase, about
+  45 ms: expect tens of KB/s writing, several hundred KB/s reading.
+
+Configure-time options:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `MSC_FLASH_SIZE` | `524288` | Disk size in bytes, a multiple of 4096; changing it moves the disk |
+| `UF2_VERSION` | `V01` | Suffix of the `.uf2` copy, also shown on the banner |
+| `DEVICE_VERSION` | `0x0100` | USB `bcdDevice`; bump to get past a failure Windows has cached |
+
+Size: 44 KB of flash and 14 KB of RAM on RP2040, 38 KB and 15 KB on
 RP2350.

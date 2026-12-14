@@ -1,0 +1,173 @@
+/*
+ * Copyright (c) 2026 Serialcomms (GitHub).
+ *
+ * SPDX-License-Identifier: BSD-3-Clause
+ *
+ * Mass storage class driver: one logical unit over Bulk-Only Transport
+ * with the SCSI transparent command set, the combination every host
+ * drives with its built-in USB disk driver.
+ *
+ * The driver moves 512-byte blocks between the host and a medium, a table
+ * of callbacks supplied by the application or by a ready-made one such as
+ * the onboard flash disk (usb_msc_flash.h). Packets are handled in the
+ * USB interrupt; anything slow - a flash erase, say - happens when the
+ * application calls usb_msc_task(), while the host is NAKed.
+ *
+ * Call usb_msc_task() from the main loop as often as it comes round. A
+ * write to the flash disk stalls until it does, and the host gives up on a
+ * command after about 30 seconds.
+ */
+
+#ifndef PICO_USB_MSC_H
+#define PICO_USB_MSC_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#include "pico_usb/usb_config.h"
+#include "pico_usb/usb_endpoint.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define USB_MSC_BLOCK_SIZE  512u
+
+typedef enum {
+    USB_MSC_IO_DONE = 0,
+    USB_MSC_IO_BUSY,            /* try again after the next usb_msc_task() */
+    USB_MSC_IO_ERROR,
+} usb_msc_io_t;
+
+/* A medium. read() and write() run in the USB interrupt and must not
+ * block; each moves part of one block, at most one packet (64 bytes), at
+ * offset bytes into block lba. */
+typedef struct {
+    /* Fill buf. Return false for an unrecoverable read error. */
+    bool (*read)(void *context, uint32_t lba, uint16_t offset, uint8_t *buf, uint16_t len);
+
+    /* Take data. USB_MSC_IO_BUSY holds the packet (the host is NAKed) until
+     * task() has run; it is offered again, whole, afterwards. */
+    usb_msc_io_t (*write)(void *context, uint32_t lba, uint16_t offset, const uint8_t *data, uint16_t len);
+
+    /* Thread context, from usb_msc_task(): do what write() was waiting
+     * for, and with flush set write back everything held. Return false if
+     * writing back failed. */
+    bool (*task)(void *context, bool flush);
+
+    /* Any context: nothing is waiting to be written back. NULL for a
+     * write-through medium. */
+    bool (*clean)(void *context);
+} usb_msc_medium_ops_t;
+
+typedef struct {
+    const usb_msc_medium_ops_t *ops;
+    void *context;
+    uint32_t block_count;           /* 512-byte blocks */
+    bool read_only;
+} usb_msc_medium_t;
+
+typedef struct {
+    const char *name;               /* interface string; may be NULL */
+    const char *vendor;             /* INQUIRY, at most 8 characters */
+    const char *product;            /* INQUIRY, at most 16 characters */
+    const char *revision;           /* INQUIRY, at most 4 characters */
+    const char *serial;             /* unit serial number VPD page; may be NULL */
+    bool fixed;                     /* report a fixed disk, not removable media */
+} usb_msc_config_t;
+
+typedef struct {
+    uint32_t commands;
+    uint32_t blocks_read;
+    uint32_t blocks_written;
+    uint32_t failed;                /* commands answered CHECK CONDITION */
+    uint32_t phase_errors;
+    uint32_t invalid_cbws;          /* each needs a reset from the host */
+    uint32_t resets;                /* Bulk-Only Mass Storage Reset */
+    uint32_t flushes;               /* write-backs asked of the medium */
+    uint32_t flush_errors;
+} usb_msc_stats_t;
+
+typedef struct usb_msc usb_msc_t;
+
+/* Private: do not access the members directly */
+struct usb_msc {
+    usb_msc_config_t config;
+    usb_msc_medium_t medium;
+    volatile bool present;              /* a medium is inserted */
+
+    uint8_t interface;
+    uint8_t in_address;
+    uint8_t out_address;
+    usb_endpoint_t *volatile in_ep;     /* set / cleared by the interrupt */
+    usb_endpoint_t *volatile out_ep;
+
+    /* Command in progress: interrupt only */
+    uint8_t phase;
+    uint32_t tag;
+    uint32_t host_length;               /* dCBWDataTransferLength */
+    uint32_t done;                      /* data bytes moved so far */
+    uint32_t length;                    /* data bytes the device moves */
+    bool host_in;
+    bool from_medium;                   /* READ / WRITE: data is blocks */
+    bool flush_before_status;           /* SYNCHRONIZE CACHE, FUA, eject */
+    bool eject_after_flush;
+    uint8_t status;                     /* CSW bStatus */
+    uint32_t lba;
+    uint16_t packet_used;               /* bytes of a held OUT packet already taken */
+    uint8_t response[64];
+
+    /* Sense data for REQUEST SENSE */
+    uint8_t sense_key;
+    uint8_t sense_code;
+    uint8_t sense_qualifier;
+    bool unit_attention;
+    bool prevent_removal;
+
+    /* Interrupt -> thread */
+    volatile bool resume_needed;        /* an OUT packet waits for task() */
+    volatile bool flush_requested;
+    volatile bool flush_done;
+    volatile bool flush_failed;
+    volatile uint32_t last_write_us;
+    volatile bool ejected_by_host;
+
+    usb_msc_stats_t stats;
+};
+
+/* Initialise the function and register it with the device core. Call
+ * before usb_device_init(). Starts with no medium. */
+void usb_msc_init(usb_msc_t *msc, const usb_msc_config_t *config);
+
+/* Insert a medium, before or after usb_device_init(). After enumeration the
+ * host is told the medium changed (UNIT ATTENTION). Thread context. */
+void usb_msc_insert(usb_msc_t *msc, const usb_msc_medium_t *medium);
+
+/* Write back and remove the medium; the host sees no medium. Thread
+ * context; the host should have unmounted it first. Returns false if
+ * writing back failed. */
+bool usb_msc_eject(usb_msc_t *msc);
+
+bool usb_msc_present(const usb_msc_t *msc);
+
+/* The host ejected the medium (START STOP UNIT). It stays out until
+ * usb_msc_insert() or the host loads it again. */
+bool usb_msc_ejected_by_host(const usb_msc_t *msc);
+
+/* Run from the main loop: the medium's slow work and the idle write-back.
+ * Thread context, on either core. */
+void usb_msc_task(usb_msc_t *msc);
+
+/* Write back everything now, before a reboot or power-down. Thread
+ * context. Returns false if writing back failed. usb_device_reboot() does
+ * this itself, as part of its orderly disconnect, when called from thread
+ * context while configured. */
+bool usb_msc_sync(usb_msc_t *msc);
+
+const usb_msc_stats_t *usb_msc_get_stats(const usb_msc_t *msc);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PICO_USB_MSC_H */

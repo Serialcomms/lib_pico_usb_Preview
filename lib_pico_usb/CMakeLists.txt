@@ -4,6 +4,7 @@
 #
 #   add_subdirectory(path/to/lib_pico_usb)
 #   target_link_libraries(my_app pico_usb_cdc pico_usb_hid)   # whichever classes are used
+#   target_link_libraries(my_app pico_usb_msc_flash)          # a USB disk in onboard flash
 #   target_link_libraries(my_app pico_usb_ncm)                # Ethernet frames, no TCP/IP
 #   target_link_libraries(my_app pico_usb_ncm_lwip)           # ... with lwIP on top
 #   target_link_libraries(my_app pico_usb_ncm_telnet)         # ... and a console over TCP
@@ -95,6 +96,36 @@ if (NOT TARGET pico_usb_core)
 
     target_link_libraries(pico_usb_hid INTERFACE
         pico_usb_core
+    )
+
+    # ---- Mass storage: Bulk-Only Transport, SCSI, any medium ----
+    add_library(pico_usb_msc INTERFACE)
+
+    target_sources(pico_usb_msc INTERFACE
+        ${CMAKE_CURRENT_LIST_DIR}/msc/usb_msc.c
+    )
+
+    target_link_libraries(pico_usb_msc INTERFACE
+        pico_usb_core
+    )
+
+    # ---- ... with a disk in the board's own flash (usb_msc_flash.h) ----
+    #
+    # Separate from pico_usb_msc because its sector cache is 4 KB of RAM,
+    # which an application with a medium of its own (an SD card, say) has
+    # no use for.
+    add_library(pico_usb_msc_flash INTERFACE)
+
+    target_sources(pico_usb_msc_flash INTERFACE
+        ${CMAKE_CURRENT_LIST_DIR}/msc/usb_msc_flash.c
+        ${CMAKE_CURRENT_LIST_DIR}/msc/usb_msc_flash_port.c
+    )
+
+    target_link_libraries(pico_usb_msc_flash INTERFACE
+        pico_usb_msc
+        hardware_flash
+        pico_flash
+        pico_unique_id
     )
 
     # ---- CDC/NCM USB Ethernet ----

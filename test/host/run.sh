@@ -59,10 +59,10 @@ build_and_run() {
         -fsanitize=address,undefined -fno-omit-frame-pointer \
         -DPICO_USB_HOST_TEST=1 $LWIP_DEFINES \
         -DPICO_USB_NCM_LWIP_ADDRESSING="$mode_value" \
-        -I"$LIB/include" -I"$LIB/core" -I"$LIB/telnet" -I"$HERE" -I"$HERE/stubs" $LWIP_INCLUDES \
+        -I"$LIB/include" -I"$LIB/core" -I"$LIB/msc" -I"$LIB/telnet" -I"$HERE" -I"$HERE/stubs" $LWIP_INCLUDES \
         $EXAMPLE_INCLUDES \
         -I"$SDK/src/rp2040/hardware_regs/include" -I"$SDK/src/rp2040/hardware_structs/include" \
-        "$LIB"/core/*.c "$LIB"/cdc/*.c "$LIB"/hid/*.c "$LIB"/ncm/*.c $LWIP_SOURCES \
+        "$LIB"/core/*.c "$LIB"/cdc/*.c "$LIB"/hid/*.c "$LIB"/ncm/*.c "$LIB"/msc/usb_msc.c "$LIB"/msc/usb_msc_flash.c $LWIP_SOURCES \
         "$LIB"/telnet/usb_ncm_telnet_ring.c "$LIB"/telnet/usb_ncm_telnet_filter.c \
         "$LIB"/telnet/usb_ncm_telnet_options.c \
         $EXAMPLE_SOURCES "$HERE"/*.c -o "$OUT-$mode_name"

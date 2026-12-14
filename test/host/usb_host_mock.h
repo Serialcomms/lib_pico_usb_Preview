@@ -122,6 +122,10 @@ sim_result_t sim_out_send(uint8_t endpoint_number, const uint8_t *packet, uint16
  * that switches alternate settings says so here. */
 void sim_reset_endpoint_toggles(uint8_t endpoint_number);
 
+/* The same for one direction only: after CLEAR_FEATURE(ENDPOINT_HALT) on
+ * one endpoint of a pair that shares its number, as mass storage's do */
+void sim_reset_endpoint_toggle(uint8_t endpoint_number, bool in);
+
 /* Is the endpoint enabled in its endpoint control register? Lets a test
  * check that an alternate setting with no endpoints really left none open,
  * without provoking a simulated protocol error. */

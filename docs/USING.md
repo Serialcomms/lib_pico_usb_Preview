@@ -18,6 +18,7 @@ Contents:
 11. [Console over the network](#11-console-over-the-network)
 12. [SSH client](#12-ssh-client)
 13. [SSH console server](#13-ssh-console-server)
+14. [Mass storage](#14-mass-storage)
 
 ---
 
@@ -31,7 +32,8 @@ add_subdirectory(path/to/lib_pico_usb)
 
 target_link_libraries(my_app pico_stdlib pico_usb_cdc)   # and/or pico_usb_hid,
                                                          # pico_usb_ncm,
-                                                         # pico_usb_ncm_lwip
+                                                         # pico_usb_ncm_lwip,
+                                                         # pico_usb_msc_flash
 
 pico_enable_stdio_usb(my_app 0)     # must be off: that would pull in TinyUSB
 pico_enable_stdio_uart(my_app 0)    # off if printf should go over USB only
@@ -263,7 +265,11 @@ int main(void) {
 
 If core 1 is otherwise unused, link `pico_usb_multicore` and call
 `usb_device_init_on_core1(&device_config)` instead. It launches core 1,
-which initialises the device and sleeps between interrupts.
+which initialises the device and sleeps between interrupts. It also sets
+core 1 up as a `flash_safe_execute()` lockout victim, so that flash writes
+on core 0 (the flash disk, the SSH host key) can stop it running from
+flash. A `core1_entry()` of the application's own that services USB should
+call `flash_safe_execute_core_init()` first for the same reason.
 
 Either way the public API works from both cores, and
 `usb_device_get_irq_core()` reports which core has the interrupt. Every USB
@@ -526,3 +532,76 @@ SSH information ([EXAMPLES.md](EXAMPLES.md#8-ssh_server)). `ncm_http`
 builds with it too: `-DHTTP_CONSOLE=ssh -DSSH_PASSWORD=...` (`-DSSH_USER`,
 default `pico`). Only the password's SHA-256 goes into the firmware, and
 the stack is raised to 4 KB.
+
+## 14. Mass storage
+
+`pico_usb_msc` is a USB disk: one logical unit over Bulk-Only Transport
+with the SCSI command set, driven by every host's in-box driver. The medium
+is a table of callbacks; `pico_usb_msc_flash` supplies one in the board's
+own flash.
+
+```c
+#include "pico_usb/usb_msc.h"
+#include "pico_usb/usb_msc_flash.h"
+
+static usb_msc_t msc;
+static usb_msc_flash_t disk;            // 4 KB: the sector cache
+
+usb_msc_config_t config = {
+    .vendor = "RPi", .product = "Pico flash disk", .revision = "1.0",
+};
+usb_msc_medium_t medium;
+
+usb_msc_init(&msc, &config);
+if (usb_msc_flash_init(&disk)) {        // formats FAT12 if blank
+    usb_msc_flash_medium(&disk, &medium);
+    usb_msc_insert(&msc, &medium);
+}
+usb_device_init(&device_config);
+
+while (true) {
+    usb_msc_task(&msc);                 // the flash work happens here
+    ...
+}
+```
+
+* **Placement.** `PICO_USB_MSC_FLASH_SIZE` (512 KB) ending at the SSH host
+  key sector, below the Bluetooth bank and, on RP2350 with A2 support, the
+  RP2350-E10 sector. A UF2 update leaves it alone; `usb_msc_flash_init()`
+  refuses a disk that overlaps the program. `PICO_USB_MSC_FLASH_OFFSET`
+  places it elsewhere.
+* **Writes.** One 4 KB sector is cached in RAM. It is written back when a
+  write moves to another sector, after `PICO_USB_MSC_IDLE_FLUSH_MS`
+  (200 ms) without writes, on SYNCHRONIZE CACHE, a WRITE with FUA, an
+  eject, `usb_msc_sync()` and an orderly disconnect (`usb_device_reboot()`
+  from thread context). An unchanged sector is skipped; one whose bits
+  only go from 1 to 0 is programmed without an erase. Linux never sends
+  SYNCHRONIZE CACHE to a USB disk, so the idle write-back bounds what
+  pulling the cable loses.
+* **`usb_msc_task()`.** Loading a sector for a write and writing one back
+  happen here; the host is NAKed meanwhile and gives up on a command
+  after about 30 s. Call it every time round the main loop.
+* **Interrupts.** Writing back stops this core's interrupts for the erase:
+  45 ms typical, 400 ms worst case for W25Q-type flash. The other core is
+  locked out through `flash_safe_execute()`. `usb_device_init_on_core1()`
+  sets core 1 up for that; core 1 launched by the application must call
+  `flash_safe_execute_core_init()`, or writes fail with a write error.
+* **RP2350 partitions.** Reads use the untranslated XIP window, so the
+  disk is found at its physical offset whatever partition the program
+  runs from.
+* **Medium changes.** `usb_msc_eject()` writes back and removes the disk;
+  `usb_msc_insert()` gives it back, reported to the host as UNIT
+  ATTENTION. A host eject (START STOP UNIT) can be undone by the host; an
+  application eject cannot. `usb_msc_flash_format()` writes an empty
+  FAT12 file system on an ejected disk.
+* **Contexts.** The protocol runs in the USB interrupt. `usb_msc_task()`,
+  `usb_msc_sync()`, eject, insert and format are thread context, on
+  either core.
+* **Other media.** `read()` and `write()` run in the interrupt and move at
+  most a packet; `write()` returns `USB_MSC_IO_BUSY` to hold the packet
+  until `task()` has run. Leave `clean` NULL for a write-through medium.
+* **Size.** 7.4 KB flash on RP2040, 6.4 KB on RP2350, for the driver and
+  the flash medium; 4.3 KB RAM, nearly all of it the sector cache.
+
+`examples/msc_flash` is the disk with a serial console
+([EXAMPLES.md](EXAMPLES.md#9-msc_flash)).
