@@ -7984,6 +7984,86 @@ TEST(test_msc_flash_block_access) {
     CHECK(memcmp(bot_data, data, BLOCK) == 0);
 }
 
+/* ---- coming back after a host power-off ---- */
+
+/* udisks: START STOP UNIT, then the port is disabled - to the device, a
+ * suspend that never ends */
+static void host_powers_off(uint8_t start_stop_bits) {
+    CHECK_EQ(scsi_start_stop(start_stop_bits).status, 0);
+    async_context_fake_poll_all();
+    sim_suspend();
+    async_context_fake_poll_all();
+}
+
+static void wait_ms(uint32_t ms) {
+    sim_advance_time_us(ms * 1000u);
+    async_context_fake_poll_all();
+}
+
+TEST(test_msc_reconnects_after_host_power_off) {
+    bring_up_flash_disk();
+
+    host_powers_off(0x02);                          /* eject, as the Files sidebar does */
+    CHECK(!usb_msc_present(&msc));
+    CHECK(sim_pullup_on());
+
+    wait_ms(PICO_USB_MSC_RECONNECT_MS);
+    CHECK(!sim_pullup_on());                        /* off the bus: the hub sees a disconnect */
+    CHECK_EQ(usb_msc_get_stats(&msc)->reconnects, 1);
+    CHECK(usb_msc_present(&msc));                   /* and the disk is back in */
+
+    wait_ms(PICO_USB_MSC_RECONNECT_GAP_MS);
+    CHECK(sim_pullup_on());
+
+    sim_bus_reset();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK_EQ(scsi_test_unit_ready().status, 0);
+}
+
+TEST(test_msc_reconnects_after_host_stop) {
+    bring_up_flash_disk();
+
+    host_powers_off(0x00);                          /* stop without eject */
+    wait_ms(PICO_USB_MSC_RECONNECT_MS);
+    CHECK(!sim_pullup_on());
+    wait_ms(PICO_USB_MSC_RECONNECT_GAP_MS);
+    CHECK(sim_pullup_on());
+}
+
+/* An ordinary suspend - the host asleep - is left alone */
+TEST(test_msc_no_reconnect_without_host_stop) {
+    bring_up_flash_disk();
+
+    sim_suspend();
+    async_context_fake_poll_all();
+    wait_ms(10 * PICO_USB_MSC_RECONNECT_MS);
+    CHECK(sim_pullup_on());
+    CHECK_EQ(usb_msc_get_stats(&msc)->reconnects, 0);
+}
+
+TEST(test_msc_no_reconnect_when_suspend_comes_late) {
+    bring_up_flash_disk();
+
+    CHECK_EQ(scsi_start_stop(0x02).status, 0);
+    wait_ms(PICO_USB_MSC_RECONNECT_ARM_MS + 1);
+    sim_suspend();
+    async_context_fake_poll_all();
+    wait_ms(10 * PICO_USB_MSC_RECONNECT_MS);
+    CHECK(sim_pullup_on());
+}
+
+TEST(test_msc_no_reconnect_after_resume) {
+    bring_up_flash_disk();
+
+    host_powers_off(0x02);
+    wait_ms(PICO_USB_MSC_RECONNECT_MS / 2);
+    sim_resume();
+    async_context_fake_poll_all();
+    wait_ms(PICO_USB_MSC_RECONNECT_MS);
+    CHECK(sim_pullup_on());
+    CHECK_EQ(usb_msc_get_stats(&msc)->reconnects, 0);
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -8178,6 +8258,11 @@ int main(void) {
     run_test_msc_uses_the_context_it_is_given();
     run_test_msc_init_fails_without_a_context();
     run_test_msc_flash_block_access();
+    run_test_msc_reconnects_after_host_power_off();
+    run_test_msc_reconnects_after_host_stop();
+    run_test_msc_no_reconnect_without_host_stop();
+    run_test_msc_no_reconnect_when_suspend_comes_late();
+    run_test_msc_no_reconnect_after_resume();
 
     printf("\n%d checks, %d failed\n", checks_run, checks_failed);
 

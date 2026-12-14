@@ -891,6 +891,25 @@ write-back happens on every poll rather than once at the end, because a
 host that stops mid-command keeps the wait going to its timeout, and an
 earlier command's data must not wait with it.
 
+### Reconnecting after a host power-off
+
+udisks' power-off (a Linux desktop's "Eject" for a USB disk) sends
+SYNCHRONIZE CACHE and START STOP UNIT, then writes to the device's
+`remove` attribute: the kernel marks the port as holding a removed device
+and disables it. To the device that is a suspend that never ends. The
+kernel forgets the removal on a connect change, so dropping the pull-up
+and raising it again is enough for a fresh enumeration.
+
+A suspend alone is not enough to act on, since a sleeping host suspends
+too. The interrupt arms the reconnect only for a suspend starting within
+`PICO_USB_MSC_RECONNECT_ARM_MS` of a stop or eject; a plain eject keeps
+the host polling with TEST UNIT READY, so the bus does not go quiet. The
+worker then waits `PICO_USB_MSC_RECONNECT_MS`, gives up if the host has
+resumed, and otherwise disconnects, undoes the host's eject, and connects
+again after `PICO_USB_MSC_RECONNECT_GAP_MS`. All of it runs in the async
+context; `usb_device_disconnect()` and `usb_device_connect()` work from
+there on either core.
+
 ### Format
 
 A blank disk (first block all 0xFF) is formatted FAT12 at start-up: no

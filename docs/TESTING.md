@@ -70,6 +70,11 @@ as the host.
   commands are refused NOT READY; a host that stops mid-command delays it
   to the timeout, with an earlier write already in flash at the first
   millisecond; the disk works after reconnecting.
+* **Mass storage, after a host power-off** (START STOP UNIT, then a
+  suspend that does not end): the pull-up drops after the wait, the disk
+  is put back, the pull-up returns after the gap and the device
+  enumerates; nothing happens for a suspend with no stop before it, one
+  too long after the stop, or one the host resumes from.
 * **Async context** (a poll-style context on simulated time,
   `async_context_fake.c`, behind a stub of the SDK header): the USB
   interrupt marks the worker pending; idle write-back on the timer, also
@@ -101,7 +106,7 @@ harness builds without `PICO_RP2040`) and the double-buffered OUT resync
 Everything runs clean under AddressSanitizer and UBSan, which is the real
 check behind the malformed-block, malformed-DHCP and truncation cases.
 
-The mass storage and flash disk tests were checked the same way: thirty-two
+The mass storage and flash disk tests were checked the same way: thirty-eight
 faults, from a halt that discards queued data to a sector switch that
 drops the cache, each caught (one by AddressSanitizer rather than a
 check). The FAT12 layout was also checked outside the suite: images

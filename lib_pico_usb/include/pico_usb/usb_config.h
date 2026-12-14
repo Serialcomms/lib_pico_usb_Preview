@@ -378,6 +378,26 @@
 #define PICO_USB_MSC_IDLE_FLUSH_MS          200
 #endif
 
+/* Coming back after the host powers the drive off. A desktop's "Eject" or
+ * "Safely Remove" (udisks power-off) sends START STOP UNIT and then
+ * disables the hub port, which takes the whole device - serial port too -
+ * off the host until a cable is replugged. A suspend that starts within
+ * PICO_USB_MSC_RECONNECT_ARM_MS of a host stop or eject, and lasts
+ * PICO_USB_MSC_RECONNECT_MS, is taken for that: the device drops its
+ * pull-up for PICO_USB_MSC_RECONNECT_GAP_MS and connects again, with the
+ * disk inserted, and the host enumerates it afresh. 0 turns it off. */
+#ifndef PICO_USB_MSC_RECONNECT_MS
+#define PICO_USB_MSC_RECONNECT_MS           1000
+#endif
+
+#ifndef PICO_USB_MSC_RECONNECT_ARM_MS
+#define PICO_USB_MSC_RECONNECT_ARM_MS       5000
+#endif
+
+#ifndef PICO_USB_MSC_RECONNECT_GAP_MS
+#define PICO_USB_MSC_RECONNECT_GAP_MS       500
+#endif
+
 /* Flash disk size in bytes, a multiple of 4096. It ends just below the
  * SSH host key sector (pico_usb_ncm_sshd), which is below the Bluetooth
  * bank and, on RP2350 with A2 support, the sector RP2350-E10 overwrites;

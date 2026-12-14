@@ -604,9 +604,17 @@ static void host_load(usb_msc_t *msc) {
     no_data(msc);
 }
 
+/* A desktop's power-off sends this just before it disables the port */
+static void note_host_stop(usb_msc_t *msc, bool start) {
+    msc->host_stopped = !start;
+    msc->host_stopped_us = usb_time_us();
+}
+
 static void start_stop_unit(usb_msc_t *msc, const uint8_t *cb) {
     bool load_eject = (cb[4] & 0x02) != 0;
     bool start = (cb[4] & 0x01) != 0;
+
+    note_host_stop(msc, start);
 
     if (load_eject && !start) {
         host_eject(msc);
@@ -890,6 +898,8 @@ static void msc_configured(void *instance, bool configured) {
     msc->out_ep = NULL;
     msc->prevent_removal = false;
     msc->detaching = false;
+    msc->host_stopped = false;
+    msc->reconnect_armed = false;
 
     if (!configured) {
         return;
@@ -978,6 +988,7 @@ static bool msc_control_request(void *instance, const usb_setup_packet_t *setup)
 /* ------------------------------------------------------------------------- */
 
 static bool detach_pending(usb_msc_t *msc);
+static void msc_suspended(void *instance, bool suspended);
 
 /* From here on, commands that need the medium answer NOT READY */
 static void msc_detach_begin(void *instance) {
@@ -1011,6 +1022,7 @@ static const usb_class_driver_t msc_class_driver = {
     .control_request = msc_control_request,
     .detach_begin = msc_detach_begin,
     .detach_pending = msc_detach_pending,
+    .suspended = msc_suspended,
 };
 
 /* ------------------------------------------------------------------------- */
@@ -1103,6 +1115,8 @@ static void arm_idle_timer(usb_msc_t *msc) {
     }
 }
 
+static void arm_reconnect_timer(usb_msc_t *msc);
+
 static void service(usb_msc_t *msc) {
     if (msc->flush_requested) {
         serve_flush_request(msc);
@@ -1111,6 +1125,7 @@ static void service(usb_msc_t *msc) {
     serve_medium(msc);
     resume_held_packet(msc);
     arm_idle_timer(msc);
+    arm_reconnect_timer(msc);
 }
 
 static void service_worker(async_context_t *context, async_when_pending_worker_t *worker) {
@@ -1126,6 +1141,69 @@ static void idle_worker(async_context_t *context, async_at_time_worker_t *worker
 /* From the USB interrupt, on either core */
 static void wake_service(usb_msc_t *msc) {
     async_context_set_work_pending(msc->context, &msc->service_worker);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Reconnect after a host power-off                                          */
+/* ------------------------------------------------------------------------- */
+
+/* The interrupt arms it; the timer is the worker's to set */
+static void arm_reconnect_timer(usb_msc_t *msc) {
+    if (!msc->reconnect_armed || msc->reconnect_disconnected) {
+        return;
+    }
+
+    msc->reconnect_armed = false;
+    async_context_remove_at_time_worker(msc->context, &msc->reconnect_worker);
+    async_context_add_at_time_worker_in_ms(msc->context, &msc->reconnect_worker, PICO_USB_MSC_RECONNECT_MS);
+}
+
+/* A fresh enumeration should find the disk: undo the host's eject */
+static void reinsert_after_host_eject(usb_msc_t *msc) {
+    uint32_t state = usb_lock_enter();
+
+    if (msc->ejected_by_host && msc->medium.ops != NULL) {
+        msc->ejected_by_host = false;
+        msc->present = true;
+    }
+    usb_lock_exit(state);
+}
+
+/* Two steps: off the bus once the suspend has lasted, on again after the
+ * gap. A resume meanwhile means the host was only asleep. */
+static void reconnect_worker(async_context_t *context, async_at_time_worker_t *worker) {
+    usb_msc_t *msc = worker->user_data;
+
+    if (msc->reconnect_disconnected) {
+        msc->reconnect_disconnected = false;
+        usb_device_connect();
+        return;
+    }
+
+    if (!usb_device_is_suspended() || !usb_device_is_configured()) {
+        return;
+    }
+
+    msc->stats.reconnects++;
+    msc->reconnect_disconnected = true;
+    usb_device_disconnect();
+    reinsert_after_host_eject(msc);
+    async_context_add_at_time_worker_in_ms(context, worker, PICO_USB_MSC_RECONNECT_GAP_MS);
+}
+
+/* USB interrupt: a suspend soon after a host stop is probably the port
+ * being disabled */
+static void msc_suspended(void *instance, bool suspended) {
+    usb_msc_t *msc = instance;
+    bool soon_after_stop = usb_time_us() - msc->host_stopped_us < PICO_USB_MSC_RECONNECT_ARM_MS * 1000u;
+
+    if (PICO_USB_MSC_RECONNECT_MS == 0 || !suspended || !msc->host_stopped || !soon_after_stop) {
+        return;
+    }
+
+    msc->host_stopped = false;
+    msc->reconnect_armed = true;
+    wake_service(msc);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1180,6 +1258,8 @@ static bool attach_context(usb_msc_t *msc) {
     msc->service_worker.user_data = msc;
     msc->idle_worker.do_work = idle_worker;
     msc->idle_worker.user_data = msc;
+    msc->reconnect_worker.do_work = reconnect_worker;
+    msc->reconnect_worker.user_data = msc;
 
     return async_context_add_when_pending_worker(msc->context, &msc->service_worker);
 }

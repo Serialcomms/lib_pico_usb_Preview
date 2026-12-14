@@ -92,6 +92,7 @@ typedef struct {
     uint32_t resets;                /* Bulk-Only Mass Storage Reset */
     uint32_t flushes;               /* write-backs asked of the medium */
     uint32_t flush_errors;
+    uint32_t reconnects;            /* after a host power-off; see PICO_USB_MSC_RECONNECT_MS */
 } usb_msc_stats_t;
 
 typedef struct usb_msc usb_msc_t;
@@ -142,6 +143,13 @@ struct usb_msc {
     async_context_t *context;
     async_when_pending_worker_t service_worker;
     async_at_time_worker_t idle_worker;
+
+    /* Reconnect after a host power-off */
+    volatile bool host_stopped;         /* START STOP UNIT stop or eject seen */
+    volatile uint32_t host_stopped_us;
+    volatile bool reconnect_armed;      /* suspended soon after: the worker decides */
+    bool reconnect_disconnected;        /* off the bus, connecting again next */
+    async_at_time_worker_t reconnect_worker;
 
     usb_msc_stats_t stats;
 };
