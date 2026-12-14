@@ -104,6 +104,9 @@ on purpose:
   connect status change. Every function on the device disappears,
   including the console, until it disconnects and reconnects. See
   [USING.md](USING.md), section 14.
+- **"Writing data… should not be unplugged" on eject.** Linux clears the
+  FAT dirty bit on unmount, so one block is always written; see
+  [USING.md](USING.md), section 14.
 - **Raspberry Pi 4 / 400 bulk IN lock-up.** This is RP2040 erratum E15,
   handled by `PICO_USB_RP2040_E15_FIX`.
 

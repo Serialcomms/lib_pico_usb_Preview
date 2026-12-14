@@ -612,18 +612,41 @@ usb_device_init(&device_config);
   host no command to set it; it is the device's to report. Unmount on the
   host first: a file system mounted for writing does not expect its
   writes to start failing.
-* **Back after a desktop eject.** The Files sidebar's Eject on Linux is
-  udisks' power-off: SYNCHRONIZE CACHE, START STOP UNIT, then the hub
-  port is disabled, which takes the whole device - serial port included -
-  off the host until a replug. With `PICO_USB_MSC_RECONNECT_MS` set (off
-  by default: an ejected disk should stay ejected), a suspend that starts within
-  `PICO_USB_MSC_RECONNECT_ARM_MS` (5 s) of a host stop or eject and lasts
-  `PICO_USB_MSC_RECONNECT_MS` (1 s) is taken for that: the device drops
-  its pull-up for `PICO_USB_MSC_RECONNECT_GAP_MS` (500 ms), puts the disk
-  back, and connects again. A connect change makes Linux forget the
-  removal, so it enumerates the device afresh; the serial port comes back
-  under a new name if the old one was still open. An ordinary suspend,
-  with no stop before it, is left alone.
+* **Desktop eject and power off.** Neither is a device fault.
+  * **Eject** in the Linux Files sidebar unmounts the disk and ejects the
+    medium (`detected capacity change from N to 0`). USB stays connected
+    and the serial port keeps working. `usb_msc_insert()` puts the disk
+    back (the `i` key in `flash_files`).
+  * **Power Off** is udisks' power-off: SYNCHRONIZE CACHE, START STOP
+    UNIT, then a write to the device's sysfs `remove`. The kernel then
+    disables the hub port, which takes the whole device off the host,
+    serial port included, until a replug or a connect change.
+  * **`PICO_USB_MSC_RECONNECT_MS`** gives that connect change. It is off
+    by default, because an ejected disk should stay ejected. When it is
+    set, a suspend that starts within `PICO_USB_MSC_RECONNECT_ARM_MS`
+    (5 s) of a host stop or eject, and lasts `PICO_USB_MSC_RECONNECT_MS`
+    (1 s), is taken as a power-off. The device then:
+    1. drops its pull-up for `PICO_USB_MSC_RECONNECT_GAP_MS` (500 ms);
+    2. puts the disk back;
+    3. connects again.
+
+    Linux enumerates the device afresh. If the old serial port was still
+    open, it comes back under a new name. An ordinary suspend, with no
+    stop before it, is left alone.
+* **"Writing data… should not be unplugged" on eject.** This is expected,
+  even when no file was changed.
+  * **Why a block is written.** Linux sets the FAT dirty bit (boot sector
+    byte 37) when it mounts the volume read-write, and clears it on a
+    clean unmount. Every eject therefore writes one block, then sends
+    SYNCHRONIZE CACHE.
+  * **Why the desktop warns.** The device writes the cached sector back
+    to flash, and the sector erase takes tens of milliseconds. That is
+    long enough for the desktop to show its warning. "Can be safely
+    removed" follows when the write is done.
+  * **When the bit stays set.** The dirty bit stays set only when the
+    disk goes away while the host still has it mounted: an application
+    eject, a device reboot, or a pulled cable. `fsck.fat -a` on the
+    unmounted disk clears it.
 * **Orderly reboot.** `usb_device_reboot()` finishes the command in
   progress, refuses new ones and writes back before the device goes
   (section 9).
