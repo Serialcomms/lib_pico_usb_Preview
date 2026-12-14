@@ -560,17 +560,13 @@ usb_msc_config_t config = {
 };
 usb_msc_medium_t medium;
 
-usb_msc_init(&msc, &config);
+usb_msc_init(&msc, &config);           // false: no async context to be had
 if (usb_msc_flash_init(&disk)) {        // formats FAT12 if blank
     usb_msc_flash_medium(&disk, &medium);
     usb_msc_insert(&msc, &medium);
 }
 usb_device_init(&device_config);
-
-while (true) {
-    usb_msc_task(&msc);                 // the flash work happens here
-    ...
-}
+// nothing to call from the main loop
 ```
 
 * **Placement.** `PICO_USB_MSC_FLASH_SIZE` (512 KB) ending at the SSH host
@@ -586,9 +582,21 @@ while (true) {
   only go from 1 to 0 is programmed without an erase. Linux never sends
   SYNCHRONIZE CACHE to a USB disk, so the idle write-back bounds what
   pulling the cable loses.
-* **`usb_msc_task()`.** Loading a sector for a write and writing one back
-  happen here; the host is NAKed meanwhile and gives up on a command
-  after about 30 s. Call it every time round the main loop.
+* **The flash work.** Loading a sector for a write and writing one back
+  are done by a worker in an async context (`pico/async_context.h`), woken
+  from the USB interrupt; the host is NAKed meanwhile. By default the
+  driver creates a threadsafe-background context on the core that calls
+  `usb_msc_init()`: the worker runs in a low-priority interrupt there, and
+  the idle write-back is an alarm, so it happens with the bus suspended
+  too. `config.context` takes the application's own context instead (the
+  Pico W's `cyw43_arch` one, say); a poll context then needs
+  `async_context_poll()` in the main loop. The default context claims a
+  user IRQ and uses the default alarm pool.
+* **Flash writes elsewhere.** Another flash write on the context's core -
+  the application's own `flash_safe_execute()` - should go through the
+  context (`async_context_execute_sync()`), as BTstack's does. One that
+  holds the lockout when the worker wants it makes the worker's write-back
+  wait; the sector is kept and tried again, not lost.
 * **Interrupts.** Writing back stops this core's interrupts for the erase:
   45 ms typical, 400 ms worst case for W25Q-type flash. The other core is
   locked out through `flash_safe_execute()`. `usb_device_init_on_core1()`
@@ -612,14 +620,20 @@ while (true) {
   ATTENTION. A host eject (START STOP UNIT) can be undone by the host; an
   application eject cannot. `usb_msc_flash_format()` writes an empty
   FAT12 file system on an ejected disk.
-* **Contexts.** The protocol runs in the USB interrupt. `usb_msc_task()`,
-  `usb_msc_sync()`, eject, insert and format are thread context, on
-  either core.
-* **Other media.** `read()` and `write()` run in the interrupt and move at
-  most a packet; `write()` returns `USB_MSC_IO_BUSY` to hold the packet
-  until `task()` has run. Leave `clean` NULL for a write-through medium.
-* **Size.** 7.4 KB flash on RP2040, 6.4 KB on RP2350, for the driver and
-  the flash medium; 4.3 KB RAM, nearly all of it the sector cache.
+* **Contexts.** The protocol runs in the USB interrupt and the medium's
+  work in the async context. `usb_msc_sync()`, eject, insert, write
+  protect and format are thread context, on either core; the first four
+  run their medium work through `async_context_execute_sync()`, so not
+  from a worker of the same context.
+* **Other media.** `read()` and `write()` run in the USB interrupt and
+  move at most a packet; `write()` returns `USB_MSC_IO_BUSY` to hold the
+  packet until `task()` has run in the worker. Leave `clean` NULL for a
+  write-through medium. With the default context the worker is an
+  interrupt too: busy waits are fine, sleeping is not.
+* **Size.** 7.9 KB flash on RP2040, 6.9 KB on RP2350, for the driver and
+  the flash medium, plus about 3.6 KB for the default context and the SDK
+  alarm pool, mutex and semaphore code it brings (less if the application
+  already uses them); 4.9 KB RAM, 4 KB of it the sector cache.
 
 The SCSI commands and sense data are listed in [MSC_SCSI.md](MSC_SCSI.md).
 `examples/msc_flash` is the disk with a serial console

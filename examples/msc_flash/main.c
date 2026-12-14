@@ -24,9 +24,11 @@
  *   B  BOOTSEL    reboot into the USB bootloader
  *   h  help
  *
- * MAIN LOOP. usb_msc_task() does the flash work - loading a sector for a
- * write, writing one back - while the host waits; it must come round often.
- * Writing back disables interrupts for the erase, tens of milliseconds.
+ * NO MAIN LOOP DUTY. The flash work - loading a sector for a write,
+ * writing one back - is done by the mass storage driver's worker in a
+ * low-priority interrupt (its default async context), woken from the USB
+ * interrupt. The main loop here is only the console. Writing back disables
+ * interrupts for the erase, tens of milliseconds.
  *
  * BUILD OPTIONS
  *
@@ -362,7 +364,9 @@ static void storage_start(void) {
     };
 
     pico_get_unique_board_id_string(serial_number, sizeof serial_number);
-    usb_msc_init(&msc, &msc_config);
+    if (!usb_msc_init(&msc, &msc_config)) {
+        panic("msc_flash: no async context (no free user IRQ?)");
+    }
 
     /* Before usb_device_init(): a blank disk is formatted here */
     if (usb_msc_flash_init(&disk)) {
@@ -388,7 +392,6 @@ int main(void) {
     usb_device_init(&device_config);
 
     while (true) {
-        usb_msc_task(&msc);
         console_poll();
         led_update(now_ms());
     }

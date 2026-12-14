@@ -19,7 +19,8 @@
  *
  * Writes go through one 4 KB sector held in RAM. A write to another
  * sector, an idle spell of PICO_USB_MSC_IDLE_FLUSH_MS, SYNCHRONIZE CACHE,
- * an eject or an orderly disconnect writes it back from usb_msc_task():
+ * an eject or an orderly disconnect writes it back, from the mass storage
+ * driver's async context worker:
  * left alone if unchanged, programmed without an erase if only 1 bits
  * become 0, otherwise erased and programmed.
  *
@@ -27,8 +28,10 @@
  * and 400 ms at worst for a W25Q-type part; the host is NAKed meanwhile.
  * The other core is kept out of flash through flash_safe_execute(): if it
  * runs code (core 1 launched by the application), it must have called
- * flash_safe_execute_core_init() first, or writes fail. A USB interrupt on
- * core 1 (usb_device_init_on_core1()) is set up for this already.
+ * flash_safe_execute_core_init() first, or writes wait. A USB interrupt on
+ * core 1 (usb_device_init_on_core1()) is set up for this already. A
+ * write-back refused for want of the lockout keeps the sector to try
+ * again; one that reads back wrong drops it and reports a write error.
  */
 
 #ifndef PICO_USB_MSC_FLASH_H
@@ -52,7 +55,8 @@ typedef struct {
     uint32_t erases;
     uint32_t pages_programmed;      /* 256 bytes each */
     uint32_t loads;                 /* sectors read into the cache */
-    uint32_t write_errors;          /* flash refused, or read back wrong */
+    uint32_t write_errors;          /* read back wrong: the sector was dropped */
+    uint32_t lockouts_refused;      /* no flash_safe_execute(): kept, tried again */
 } usb_msc_flash_stats_t;
 
 /* Private: do not access the members directly */

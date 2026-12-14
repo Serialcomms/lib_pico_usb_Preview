@@ -236,6 +236,8 @@ Opening the serial port shows the disk's state; single keys show more:
 
 * **LED.** On while the disk is present, off for a moment on each
   transfer.
+* **Main loop.** Only the console: the flash work runs in the mass storage
+  driver's async context, in a low-priority interrupt.
 * **Unmount first.** Eject on the host before `e`, `w` or `F`; the device
   cannot tell whether the host has it mounted.
 * **Write speed.** Each new 4 KB sector written costs an erase, about
@@ -250,5 +252,5 @@ Configure-time options:
 | `UF2_VERSION` | `V01` | Suffix of the `.uf2` copy, also shown on the banner |
 | `DEVICE_VERSION` | `0x0100` | USB `bcdDevice`; bump to get past a failure Windows has cached |
 
-Size: 44 KB of flash and 14 KB of RAM on RP2040, 38 KB and 15 KB on
+Size: 48 KB of flash and 15 KB of RAM on RP2040, 43 KB and 16 KB on
 RP2350.

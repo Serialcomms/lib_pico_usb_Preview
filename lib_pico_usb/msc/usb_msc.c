@@ -18,9 +18,12 @@
  *     in the host's direction halted, and the CSW reports the residue
  *
  * The interrupt handler runs the whole protocol. The medium's slow work is
- * done in usb_msc_task(): a write the medium cannot take yet holds the OUT
- * packet, and a command that must write back first (SYNCHRONIZE CACHE, a
- * WRITE with FUA, an eject) holds the CSW, until the task has run.
+ * done by a worker in an async context (pico/async_context.h), woken from
+ * the interrupt: a write the medium cannot take yet holds the OUT packet,
+ * and a command that must write back first (SYNCHRONIZE CACHE, a WRITE
+ * with FUA, an eject) holds the CSW, until the worker has run. With the
+ * default threadsafe-background context the worker runs in a low-priority
+ * interrupt, so the application has nothing to call.
  */
 
 #include <string.h>
@@ -52,7 +55,7 @@ enum {
     PHASE_DATA_IN,
     PHASE_DATA_OUT,
     PHASE_STALL_IN,             /* data ended early: halt IN once it drains */
-    PHASE_FLUSH,                /* waiting for usb_msc_task() to write back */
+    PHASE_FLUSH,                /* waiting for the service to write back */
     PHASE_STATUS,               /* CSW to send */
     PHASE_NEED_RESET,           /* invalid CBW: halted until reset recovery */
 };
@@ -207,11 +210,14 @@ static void enter_status(usb_msc_t *msc) {
 }
 
 /* Write-back is the task's job: hold the CSW until it reports */
+static void wake_service(usb_msc_t *msc);
+
 static void enter_flush(usb_msc_t *msc) {
     msc->flush_done = false;
     usb_memory_barrier();
     msc->flush_requested = true;
     msc->phase = PHASE_FLUSH;
+    wake_service(msc);
 }
 
 static void finish_command(usb_msc_t *msc) {
@@ -229,8 +235,9 @@ static void count_blocks(usb_msc_t *msc) {
 
     if (msc->host_in) {
         msc->stats.blocks_read += msc->done / USB_MSC_BLOCK_SIZE;
-    } else {
+    } else if (msc->done > 0) {
         msc->stats.blocks_written += msc->done / USB_MSC_BLOCK_SIZE;
+        wake_service(msc);                  /* starts the idle write-back */
     }
 }
 
@@ -392,7 +399,7 @@ static void pump_in(usb_msc_t *msc) {
 }
 
 /* Feed one OUT packet to the medium, from where a held copy left off.
- * Returns false to hold it until usb_msc_task() has run. */
+ * Returns false to hold it until the service has run. */
 static bool take_out_packet(usb_msc_t *msc, const uint8_t *data, uint16_t len) {
     while (msc->packet_used < len && msc->done < msc->length) {
         uint32_t lba = msc->lba + msc->done / USB_MSC_BLOCK_SIZE;
@@ -406,6 +413,7 @@ static bool take_out_packet(usb_msc_t *msc, const uint8_t *data, uint16_t len) {
 
         if (result == USB_MSC_IO_BUSY) {
             msc->resume_needed = true;
+            wake_service(msc);
             return false;
         }
 
@@ -969,6 +977,8 @@ static bool msc_control_request(void *instance, const usb_setup_packet_t *setup)
 /* Orderly disconnect                                                        */
 /* ------------------------------------------------------------------------- */
 
+static bool detach_pending(usb_msc_t *msc);
+
 /* From here on, commands that need the medium answer NOT READY */
 static void msc_detach_begin(void *instance) {
     usb_msc_t *msc = instance;
@@ -983,21 +993,14 @@ static bool command_in_progress(const usb_msc_t *msc) {
 
 /* Thread context with the USB interrupt running, every millisecond until
  * false. The command in progress is let finish - its held packets and
- * write-backs need the task. The cache is written back on every call, not
- * only at the end: a host that stops half-way through a command leaves
+ * write-backs need the service. The cache is written back on every call,
+ * not only at the end: a host that stops half-way through a command leaves
  * this waiting until the timeout, and what earlier commands wrote must not
  * go with it. */
 static bool msc_detach_pending(void *instance, uint32_t elapsed_ms) {
-    usb_msc_t *msc = instance;
-
     (void) elapsed_ms;
-    usb_msc_task(msc);
 
-    if (!medium_clean(msc)) {
-        medium_write_back(msc);
-    }
-
-    return command_in_progress(msc) || !medium_clean(msc);
+    return detach_pending(instance);
 }
 
 static const usb_class_driver_t msc_class_driver = {
@@ -1011,7 +1014,7 @@ static const usb_class_driver_t msc_class_driver = {
 };
 
 /* ------------------------------------------------------------------------- */
-/* Thread side                                                               */
+/* Service: the medium's slow work, in the async context                     */
 /* ------------------------------------------------------------------------- */
 
 static bool idle_long_enough(const usb_msc_t *msc) {
@@ -1033,9 +1036,14 @@ static void report_flush(usb_msc_t *msc, bool failed) {
 
 /* A command waits for everything to be written back. A write between the
  * request and now dirties the medium again; that is written back on the
- * next call rather than reported done. */
+ * next pass rather than reported done. */
 static void serve_flush_request(usb_msc_t *msc) {
     bool ok;
+
+    if (!msc->present) {
+        report_flush(msc, false);
+        return;
+    }
 
     msc->stats.flushes++;
     ok = medium_write_back(msc);
@@ -1048,9 +1056,16 @@ static void serve_flush_request(usb_msc_t *msc) {
     }
 }
 
+/* Only an inserted medium is touched: once ejected, the application may
+ * format it without the service getting in the way */
 static void serve_medium(usb_msc_t *msc) {
-    bool flush = !medium_clean(msc) && idle_long_enough(msc);
+    bool flush;
 
+    if (!msc->present) {
+        return;
+    }
+
+    flush = !medium_clean(msc) && idle_long_enough(msc);
     if (flush) {
         msc->stats.flushes++;
     }
@@ -1075,39 +1090,110 @@ static void resume_held_packet(usb_msc_t *msc) {
     }
 }
 
-void usb_msc_task(usb_msc_t *msc) {
-    if (msc->flush_requested) {
-        if (msc->medium.ops != NULL) {
-            serve_flush_request(msc);
-        } else {
-            report_flush(msc, false);
-        }
-    }
+/* The idle write-back: due PICO_USB_MSC_IDLE_FLUSH_MS after the last
+ * write, on the context's alarm, so it happens with the bus suspended too */
+static void arm_idle_timer(usb_msc_t *msc) {
+    uint32_t idle_ms = (usb_time_us() - msc->last_write_us) / 1000u;
+    uint32_t due_ms = idle_ms < PICO_USB_MSC_IDLE_FLUSH_MS ? PICO_USB_MSC_IDLE_FLUSH_MS - idle_ms : 1;
 
-    if (msc->medium.ops != NULL) {
-        serve_medium(msc);
-    }
+    async_context_remove_at_time_worker(msc->context, &msc->idle_worker);
 
-    resume_held_packet(msc);
+    if (msc->present && !medium_clean(msc)) {
+        async_context_add_at_time_worker_in_ms(msc->context, &msc->idle_worker, due_ms);
+    }
 }
 
-bool usb_msc_sync(usb_msc_t *msc) {
+static void service(usb_msc_t *msc) {
+    if (msc->flush_requested) {
+        serve_flush_request(msc);
+    }
+
+    serve_medium(msc);
+    resume_held_packet(msc);
+    arm_idle_timer(msc);
+}
+
+static void service_worker(async_context_t *context, async_when_pending_worker_t *worker) {
+    (void) context;
+    service(worker->user_data);
+}
+
+static void idle_worker(async_context_t *context, async_at_time_worker_t *worker) {
+    (void) context;
+    service(worker->user_data);
+}
+
+/* From the USB interrupt, on either core */
+static void wake_service(usb_msc_t *msc) {
+    async_context_set_work_pending(msc->context, &msc->service_worker);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Thread side: run in the context, serialised with the service             */
+/* ------------------------------------------------------------------------- */
+
+static uint32_t write_back_in_context(void *param) {
+    usb_msc_t *msc = param;
+
     if (msc->medium.ops == NULL) {
-        return true;
+        return 1;
     }
 
     return medium_write_back(msc) && medium_clean(msc);
+}
+
+/* One step of an orderly disconnect: the service's work, a held packet
+ * resumed, and a write-back */
+static uint32_t detach_step_in_context(void *param) {
+    usb_msc_t *msc = param;
+
+    service(msc);
+
+    if (msc->present && !medium_clean(msc)) {
+        medium_write_back(msc);
+    }
+
+    return 0;
+}
+
+static bool detach_pending(usb_msc_t *msc) {
+    async_context_execute_sync(msc->context, detach_step_in_context, msc);
+
+    return command_in_progress(msc) || (msc->present && !medium_clean(msc));
+}
+
+bool usb_msc_sync(usb_msc_t *msc) {
+    return async_context_execute_sync(msc->context, write_back_in_context, msc) != 0;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Public API                                                                */
 /* ------------------------------------------------------------------------- */
 
-void usb_msc_init(usb_msc_t *msc, const usb_msc_config_t *config) {
+static bool attach_context(usb_msc_t *msc) {
+    msc->context = msc->config.context != NULL ? msc->config.context : usb_msc_default_context();
+    if (msc->context == NULL) {
+        return false;
+    }
+
+    msc->service_worker.do_work = service_worker;
+    msc->service_worker.user_data = msc;
+    msc->idle_worker.do_work = idle_worker;
+    msc->idle_worker.user_data = msc;
+
+    return async_context_add_when_pending_worker(msc->context, &msc->service_worker);
+}
+
+bool usb_msc_init(usb_msc_t *msc, const usb_msc_config_t *config) {
     memset(msc, 0, sizeof(*msc));
     msc->config = *config;
     usb_lock_init();
-    usb_class_register(&msc_class_driver, msc);
+
+    if (!attach_context(msc)) {
+        return false;
+    }
+
+    return usb_class_register(&msc_class_driver, msc);
 }
 
 void usb_msc_insert(usb_msc_t *msc, const usb_msc_medium_t *medium) {

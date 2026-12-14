@@ -70,12 +70,19 @@ as the host.
   commands are refused NOT READY; a host that stops mid-command delays it
   to the timeout, with an earlier write already in flash at the first
   millisecond; the disk works after reconnecting.
+* **Async context** (a poll-style context on simulated time,
+  `async_context_fake.c`, behind a stub of the SDK header): the USB
+  interrupt marks the worker pending; idle write-back on the timer, also
+  with the bus suspended, and after a write to a sector already written
+  back; a context passed in is used and the default left alone; init fails
+  without one.
 * **Flash disk** (on RAM with NOR rules, `msc_flash_fake.c`): FAT12 format
   of a blank disk and not of a used one; refusal of a disk over the
   program; write-back skipped when unchanged, programmed without erase,
   erased otherwise; reads served from the cache; switching sectors; idle
   write-back; FUA; a program failure and a refused lockout reported by
-  SYNCHRONIZE CACHE; write-back before an orderly reboot; format after
+  SYNCHRONIZE CACHE, the refused lockout keeping the data for the next
+  try; write-back before an orderly reboot; format after
   eject; no erase or program outside the lockout.
 * **ncm_http's `http_server.c`:** requests split at every byte; bare LF and
   CRLF; query strings; 404, `HEAD` and 405; over-long paths rejected rather
@@ -94,7 +101,7 @@ harness builds without `PICO_RP2040`) and the double-buffered OUT resync
 Everything runs clean under AddressSanitizer and UBSan, which is the real
 check behind the malformed-block, malformed-DHCP and truncation cases.
 
-The mass storage and flash disk tests were checked the same way: twenty-five
+The mass storage and flash disk tests were checked the same way: thirty-two
 faults, from a halt that discards queued data to a sector switch that
 drops the cache, each caught (one by AddressSanitizer rather than a
 check). The FAT12 layout was also checked outside the suite: images

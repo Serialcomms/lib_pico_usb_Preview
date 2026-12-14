@@ -103,10 +103,14 @@ if (NOT TARGET pico_usb_core)
 
     target_sources(pico_usb_msc INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}/msc/usb_msc.c
+        ${CMAKE_CURRENT_LIST_DIR}/msc/usb_msc_context.c
     )
 
+    # The medium's work runs in an async context: by default one the
+    # driver creates, threadsafe-background, needing a free user IRQ
     target_link_libraries(pico_usb_msc INTERFACE
         pico_usb_core
+        pico_async_context_threadsafe_background
     )
 
     # ---- ... with a disk in the board's own flash (usb_msc_flash.h) ----

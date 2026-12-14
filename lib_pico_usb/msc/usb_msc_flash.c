@@ -135,8 +135,6 @@ static void write_back_locked(void *param) {
     disk->dirty = false;
 }
 
-/* A sector that cannot be written back is dropped, so that the host gets
- * an error rather than waiting for ever */
 static void drop_cache(usb_msc_flash_t *disk) {
     uint32_t state = usb_lock_enter();
 
@@ -154,7 +152,17 @@ static bool write_back(usb_msc_flash_t *disk) {
 
     disk->stats.write_backs++;
 
-    if (!msc_flash_port_execute(write_back_locked, &job) || !job.written) {
+    /* No lockout to be had (the other core busy, or not set up for it):
+     * nothing was written, so the sector stays dirty for another try */
+    if (!msc_flash_port_execute(write_back_locked, &job)) {
+        disk->stats.lockouts_refused++;
+        return false;
+    }
+
+    /* Written and read back wrong: the flash is at fault, and trying again
+     * would hold the host's next write for ever. The sector is dropped and
+     * the host gets the error. */
+    if (!job.written) {
         disk->stats.write_errors++;
         drop_cache(disk);
         return false;

@@ -28,6 +28,7 @@
 #include "pico_usb/usb_msc.h"
 #include "pico_usb/usb_msc_flash.h"
 #include "msc_flash_fake.h"
+#include "async_context_fake.h"
 #include "pico_usb/usb_std.h"
 
 /* examples/ncm_http's HTTP logic, which has no lwIP and no SDK in it so
@@ -6818,6 +6819,7 @@ static const usb_device_config_t msc_device_config = {
 static void msc_reset_state(void) {
     memset(&events, 0, sizeof(events));
     sim_reset();
+    async_context_fake_reset();
     memset(&usb_device, 0, sizeof(usb_device));
 }
 
@@ -6825,7 +6827,7 @@ static void msc_reset_state(void) {
 static void bring_up_msc(const usb_msc_medium_t *medium) {
     msc_reset_state();
 
-    usb_msc_init(&msc, &msc_config);
+    CHECK(usb_msc_init(&msc, &msc_config));
     if (medium != NULL) {
         usb_msc_insert(&msc, medium);
     }
@@ -6862,9 +6864,10 @@ typedef struct {
 static uint8_t bot_data[8192];
 static uint32_t bot_tag = 0x1000;
 
-/* As the main loop would, between the host's retries */
+/* As the async context's low-priority interrupt would, between the
+ * host's retries */
 static void msc_main_loop(void) {
-    usb_msc_task(&msc);
+    async_context_fake_poll_all();
 }
 
 static sim_result_t msc_send(const uint8_t *packet, uint16_t len) {
@@ -7572,13 +7575,23 @@ TEST(test_msc_flash_idle_write_back) {
     memset(data, 0x3C, sizeof data);
 
     CHECK_EQ(scsi_write(400, 1, data).status, 0);
-    usb_msc_task(&msc);
+    async_context_fake_poll_all();
     CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 400 * BLOCK)[0] == 0xFF);
+    CHECK(async_context_fake_timer_armed(async_context_fake_default()));
 
     sim_advance_time_us(PICO_USB_MSC_IDLE_FLUSH_MS * 1000u);
-    usb_msc_task(&msc);
+    async_context_fake_poll_all();
     CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 400 * BLOCK), data, BLOCK) == 0);
     CHECK_EQ(usb_msc_get_stats(&msc)->flushes, 1);
+
+    /* again in the same, still cached, sector: no load to wake the worker,
+     * so the end of the WRITE has to */
+    memset(data, 0x3D, sizeof data);
+    CHECK_EQ(scsi_write(401, 1, data).status, 0);
+    async_context_fake_poll_all();
+    sim_advance_time_us(PICO_USB_MSC_IDLE_FLUSH_MS * 1000u);
+    async_context_fake_poll_all();
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 401 * BLOCK), data, BLOCK) == 0);
 }
 
 TEST(test_msc_flash_write_error_reported_by_sync) {
@@ -7595,10 +7608,14 @@ TEST(test_msc_flash_write_error_reported_by_sync) {
     CHECK_EQ(usb_msc_get_stats(&msc)->flush_errors, 1);
 }
 
+/* No lockout: SYNCHRONIZE CACHE fails, but the data is kept, and goes to
+ * flash once the lockout can be had */
 TEST(test_msc_flash_write_fails_without_lockout) {
     static uint8_t data[BLOCK];
+    const usb_msc_flash_stats_t *stats;
 
     bring_up_flash_disk();
+    stats = usb_msc_flash_get_stats(&flash_disk);
     memset(data, 0x00, sizeof data);
     fake_flash_refuse_execute(true);
 
@@ -7606,6 +7623,12 @@ TEST(test_msc_flash_write_fails_without_lockout) {
     CHECK_EQ(scsi_synchronize_cache().status, 1);
     CHECK_SENSE(0x03, 0x0C, 0x00);
     CHECK(fake_flash_bytes(FLASH_DISK_OFFSET + 500 * BLOCK)[0] == 0xFF);
+    CHECK(stats->lockouts_refused >= 1);
+    CHECK_EQ(stats->write_errors, 0);
+
+    fake_flash_refuse_execute(false);
+    CHECK_EQ(scsi_synchronize_cache().status, 0);
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 500 * BLOCK), data, BLOCK) == 0);
 }
 
 TEST(test_msc_flash_write_through_with_fua) {
@@ -7862,6 +7885,73 @@ TEST(test_msc_reconnect_after_orderly_disconnect) {
     CHECK_EQ(scsi_test_unit_ready().status, 0);
 }
 
+/* ---- the async context ---- */
+
+/* The interrupt wakes the worker; nothing else has to be called */
+TEST(test_msc_interrupt_wakes_the_worker) {
+    static uint8_t data[BLOCK];
+    uint8_t cb[10];
+    uint8_t cbw[31];
+
+    bring_up_flash_disk();
+    memset(data, 0x7E, sizeof data);
+    CHECK(!async_context_fake_work_pending(async_context_fake_default()));
+
+    /* the first packet needs its sector loaded: held, and the worker woken */
+    block_cdb(cb, 0x2A, 280, 1);
+    build_cbw(cbw, bot_tag++, BLOCK, false, cb, sizeof cb, 0);
+    CHECK_EQ(sim_out_send(MSC_EP, cbw, sizeof cbw), SIM_OK);
+    CHECK_EQ(sim_out_send(MSC_EP, data, 64), SIM_OK);
+    CHECK(async_context_fake_work_pending(async_context_fake_default()));
+}
+
+/* No SOF while suspended: the idle write-back is on the context's alarm */
+TEST(test_msc_idle_write_back_while_suspended) {
+    static uint8_t data[BLOCK];
+
+    bring_up_flash_disk();
+    memset(data, 0x1B, sizeof data);
+
+    CHECK_EQ(scsi_write(420, 1, data).status, 0);
+    async_context_fake_poll_all();
+    sim_suspend();
+    CHECK(usb_device_is_suspended());
+
+    sim_advance_time_us(PICO_USB_MSC_IDLE_FLUSH_MS * 1000u);
+    async_context_fake_poll_all();
+    CHECK(memcmp(fake_flash_bytes(FLASH_DISK_OFFSET + 420 * BLOCK), data, BLOCK) == 0);
+    CHECK(!async_context_fake_timer_armed(async_context_fake_default()));
+}
+
+TEST(test_msc_uses_the_context_it_is_given) {
+    usb_msc_config_t config = msc_config;
+    usb_msc_medium_t medium;
+    static uint8_t data[BLOCK];
+
+    msc_reset_state();
+    fake_flash_reset();
+    config.context = async_context_fake_other();
+    CHECK(usb_msc_init(&msc, &config));
+    CHECK(usb_msc_flash_init(&flash_disk));
+    usb_msc_flash_medium(&flash_disk, &medium);
+    usb_msc_insert(&msc, &medium);
+    usb_device_init(&msc_device_config);
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    memset(data, 0x2C, sizeof data);
+    CHECK_EQ(scsi_write(440, 1, data).status, 0);
+    CHECK(async_context_fake_timer_armed(async_context_fake_other()));
+    CHECK(!async_context_fake_timer_armed(async_context_fake_default()));
+    CHECK(async_context_fake_default()->when_pending_list == NULL);
+}
+
+TEST(test_msc_init_fails_without_a_context) {
+    msc_reset_state();
+    async_context_fake_default_unavailable(true);
+
+    CHECK(!usb_msc_init(&msc, &msc_config));
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -8051,6 +8141,10 @@ int main(void) {
     run_test_msc_orderly_disconnect_refuses_new_commands();
     run_test_msc_orderly_disconnect_gives_up_on_an_unfinished_command();
     run_test_msc_reconnect_after_orderly_disconnect();
+    run_test_msc_interrupt_wakes_the_worker();
+    run_test_msc_idle_write_back_while_suspended();
+    run_test_msc_uses_the_context_it_is_given();
+    run_test_msc_init_fails_without_a_context();
 
     printf("\n%d checks, %d failed\n", checks_run, checks_failed);
 

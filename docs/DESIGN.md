@@ -798,23 +798,44 @@ One interface (08h / 06h / 50h: SCSI transparent command set over
 Bulk-Only Transport) with a 64 byte bulk pair, no IAD, one logical unit.
 Every host drives it in-box; Windows needs no Microsoft OS descriptor.
 
-### Interrupt for the protocol, thread for the medium
+### Interrupt for the protocol, async context for the medium
 
 The whole of BOT and SCSI runs in the USB interrupt: CBW in, data, CSW
 out, one 64 byte packet at a time with no transfer buffer. Data comes
 from, and goes to, the medium a packet at a time through `read()` and
-`write()`. What cannot be done in an interrupt is the medium's to defer:
-`write()` returns `USB_MSC_IO_BUSY`, the packet is held with the
-endpoint's ordinary flow control (the host is NAKed), and
-`usb_msc_task()` in the main loop does the slow work and resumes the
-endpoint. A command that must write back before it reports - SYNCHRONIZE
-CACHE, WRITE with FUA, an eject - holds its CSW the same way. Nothing
-blocks, and nothing is copied twice.
+`write()`. What cannot be done in the USB interrupt is the medium's to
+defer: `write()` returns `USB_MSC_IO_BUSY`, the packet is held with the
+endpoint's ordinary flow control (the host is NAKed), and a worker does
+the slow work and resumes the endpoint. A command that must write back
+before it reports - SYNCHRONIZE CACHE, WRITE with FUA, an eject - holds
+its CSW the same way. Nothing blocks, and nothing is copied twice.
 
-The host waits on NAKs for as long as a command's timeout allows (about
-30 s on Linux and Windows), so a main loop that comes round even every
-few hundred milliseconds is enough; one that never calls the task stalls
-every write.
+The worker is a when-pending worker in an SDK async context, which the
+interrupt marks pending with `async_context_set_work_pending()` - the one
+async context call that is safe from any interrupt on either core. It is
+woken when a write is held, when a command wants a write-back, and when a
+WRITE ends (which arms the idle write-back). The idle write-back is an
+at-time worker, re-armed from the time of the last write.
+
+Driving it from SOF instead was considered and rejected. Running the
+write-back inside the USB interrupt meant calling `flash_safe_execute()`
+there, and the multicore lockout holds an SDK mutex for its whole
+handshake: thread code holding it when the interrupt arrived would leave
+the interrupt spinning to the timeout. There is no SOF while suspended,
+so the idle write-back would wait for the resume. And a medium that can
+only run inside the USB interrupt rules out an SD card that waits for its
+DMA.
+
+The default threadsafe-background context runs the worker in a
+low-priority interrupt on the core that created it, which is the
+arrangement the SDK's own BTstack flash storage uses for its
+`flash_safe_execute()` calls on the Pico W. With USB on core 1
+(`usb_device_init_on_core1()`) the context is still created on core 0,
+so the write-back runs there and core 1, set up as a lockout victim, is
+held out of flash. The mutex hazard remains in a smaller form: an
+application `flash_safe_execute()` on the same core should run through
+the context, and a write-back that cannot get the lockout keeps its
+sector dirty for the next try rather than dropping it.
 
 ### The thirteen cases
 
@@ -862,8 +883,9 @@ BOT has no interrupt endpoint, so unlike CDC and NCM there is no goodbye
 to deliver: the host learns of a missing medium only from a command it
 sends. The orderly disconnect therefore aims at losing nothing.
 `detach_begin()` makes every medium command answer NOT READY, so nothing
-new reaches the cache. `detach_pending()` runs `usb_msc_task()` - a WRITE
-in progress may be holding a packet for it - writes the cache back, and
+new reaches the cache. `detach_pending()` runs the service in the context
+(`async_context_execute_sync()`) - a WRITE in progress may be holding a
+packet for it - writes the cache back, and
 stays true until no command is between its CBW and its collected CSW. The
 write-back happens on every poll rather than once at the end, because a
 host that stops mid-command keeps the wait going to its timeout, and an

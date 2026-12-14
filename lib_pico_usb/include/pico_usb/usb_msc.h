@@ -10,12 +10,14 @@
  * The driver moves 512-byte blocks between the host and a medium, a table
  * of callbacks supplied by the application or by a ready-made one such as
  * the onboard flash disk (usb_msc_flash.h). Packets are handled in the
- * USB interrupt; anything slow - a flash erase, say - happens when the
- * application calls usb_msc_task(), while the host is NAKed.
+ * USB interrupt; anything slow - a flash erase, say - is done by a worker
+ * in an async context (pico/async_context.h) while the host is NAKed.
  *
- * Call usb_msc_task() from the main loop as often as it comes round. A
- * write to the flash disk stalls until it does, and the host gives up on a
- * command after about 30 seconds.
+ * By default the driver creates a threadsafe-background context on the
+ * core that calls usb_msc_init(): the worker runs in a low-priority
+ * interrupt there, and the application calls nothing. An application with
+ * a context of its own passes it in config.context instead; a poll context
+ * then needs async_context_poll() in the main loop, as usual.
  */
 
 #ifndef PICO_USB_MSC_H
@@ -23,6 +25,8 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+
+#include "pico/async_context.h"
 
 #include "pico_usb/usb_config.h"
 #include "pico_usb/usb_endpoint.h"
@@ -35,7 +39,7 @@ extern "C" {
 
 typedef enum {
     USB_MSC_IO_DONE = 0,
-    USB_MSC_IO_BUSY,            /* try again after the next usb_msc_task() */
+    USB_MSC_IO_BUSY,            /* offered again once task() has run */
     USB_MSC_IO_ERROR,
 } usb_msc_io_t;
 
@@ -50,9 +54,10 @@ typedef struct {
      * task() has run; it is offered again, whole, afterwards. */
     usb_msc_io_t (*write)(void *context, uint32_t lba, uint16_t offset, const uint8_t *data, uint16_t len);
 
-    /* Thread context, from usb_msc_task(): do what write() was waiting
-     * for, and with flush set write back everything held. Return false if
-     * writing back failed. */
+    /* In the async context's worker (a low-priority interrupt with the
+     * default context): do what write() was waiting for, and with flush
+     * set write back everything held. Return false if writing back
+     * failed. */
     bool (*task)(void *context, bool flush);
 
     /* Any context: nothing is waiting to be written back. NULL for a
@@ -74,6 +79,7 @@ typedef struct {
     const char *revision;           /* INQUIRY, at most 4 characters */
     const char *serial;             /* unit serial number VPD page; may be NULL */
     bool fixed;                     /* report a fixed disk, not removable media */
+    async_context_t *context;       /* for the medium's work; NULL: the driver's own */
 } usb_msc_config_t;
 
 typedef struct {
@@ -133,12 +139,23 @@ struct usb_msc {
     volatile bool ejected_by_host;
     volatile bool detaching;            /* orderly disconnect under way */
 
+    async_context_t *context;
+    async_when_pending_worker_t service_worker;
+    async_at_time_worker_t idle_worker;
+
     usb_msc_stats_t stats;
 };
 
 /* Initialise the function and register it with the device core. Call
- * before usb_device_init(). Starts with no medium. */
-void usb_msc_init(usb_msc_t *msc, const usb_msc_config_t *config);
+ * before usb_device_init(), in thread context. Starts with no medium.
+ * Returns false if there is no async context to be had (the default one
+ * needs a free user IRQ) or PICO_USB_MAX_CLASS_INSTANCES is exceeded. */
+bool usb_msc_init(usb_msc_t *msc, const usb_msc_config_t *config);
+
+/* The threadsafe-background context the driver creates when none is
+ * given, on the core that first asks; NULL if it cannot be created. Other
+ * code may put its own workers on it. */
+async_context_t *usb_msc_default_context(void);
 
 /* Insert a medium, before or after usb_device_init(). After enumeration the
  * host is told the medium changed (UNIT ATTENTION). Thread context. */
@@ -164,12 +181,9 @@ bool usb_msc_read_only(const usb_msc_t *msc);
  * usb_msc_insert() or the host loads it again. */
 bool usb_msc_ejected_by_host(const usb_msc_t *msc);
 
-/* Run from the main loop: the medium's slow work and the idle write-back.
- * Thread context, on either core. */
-void usb_msc_task(usb_msc_t *msc);
-
 /* Write back everything now, before a reboot or power-down. Thread
- * context. Returns false if writing back failed.
+ * context, on either core; not from a worker of the driver's context.
+ * Returns false if writing back failed.
  *
  * usb_device_reboot() and usb_device_orderly_disconnect() do this as part
  * of the orderly disconnect when called from thread context while
