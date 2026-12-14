@@ -63,12 +63,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A congested package mirror can stall apt indefinitely: each attempt
+      # gets 10 minutes, then a 10-minute wait before the next, 3 attempts
       - name: Install toolchain
+        timeout-minutes: 55
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi \
-            libstdc++-arm-none-eabi-newlib build-essential
+          apt_opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+          packages="cmake ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+                    libstdc++-arm-none-eabi-newlib build-essential"
+          for attempt in 1 2 3; do
+            if sudo timeout 600 apt-get $apt_opts update &&
+               sudo timeout 600 apt-get $apt_opts install -y --no-install-recommends $packages; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::apt attempt $attempt failed or timed out; retrying in 10 minutes"
+              sleep 600
+              sudo dpkg --configure -a || true
+            fi
+          done
+          echo "::error::apt failed 3 times"
+          exit 1
 
       - name: Fetch Pico SDK ${{ env.PICO_SDK_VERSION }} with lwIP and mbedTLS
         run: |
