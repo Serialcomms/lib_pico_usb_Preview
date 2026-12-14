@@ -64,6 +64,7 @@ warning-free for both chips.
 | [DESIGN.md](docs/DESIGN.md) | How the pieces fit together |
 | [NCM_SPEC.md](docs/NCM_SPEC.md) | What CDC-NCM offers, and which parts this uses |
 | [MSC_SCSI.md](docs/MSC_SCSI.md) | The SCSI commands mass storage answers, and its sense data |
+| [USB_HUBS.md](docs/USB_HUBS.md) | Hub faults that look like device faults, and choosing a hub |
 | [GLOSSARY.md](docs/GLOSSARY.md) | Abbreviations |
 
 </details>

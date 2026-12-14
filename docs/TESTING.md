@@ -19,6 +19,8 @@ CC='cc -DPICO_USB_NCM_NTB_IN_SIZE=4096 -DPICO_USB_NCM_NTB_OUT_SIZE=4096' \
     test/host/run.sh ~/pico-sdk
 ```
 
+On a board, rule out the USB hub first: see [USB_HUBS.md](USB_HUBS.md).
+
 ## Syntax check
 
 `syntax_check.sh` compiles every library and example source for both
