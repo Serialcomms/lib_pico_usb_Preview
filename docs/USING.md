@@ -644,7 +644,9 @@ usb_device_init(&device_config);
     sector erase and program, is normally well inside that. A password
     prompt for the eject (polkit) counts towards the time, so the warning
     appears even when nothing was written. "Can be safely unplugged"
-    follows when the unmount completes.
+    follows when the unmount completes. A remote desktop session asks
+    for that password on every eject: [HOST_LINUX.md](HOST_LINUX.md),
+    section 3, has a polkit rule that removes the prompt.
   * **When the bit stays set.** The dirty bit stays set only when the
     disk goes away while the host still has it mounted: an application
     eject, a device reboot, or a pulled cable. `fsck.fat -a` on the

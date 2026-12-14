@@ -240,6 +240,8 @@ Opening the serial port shows the disk's state; single keys show more:
   driver's async context, in a low-priority interrupt.
 * **Unmount first.** Eject on the host before `e`, `w` or `F`; the device
   cannot tell whether the host has it mounted.
+* **Host eject notice.** The console prints a line when the host ejects
+  the disk (START STOP UNIT), and again when it is back.
 * **Write speed.** Each new 4 KB sector written costs an erase, about
   45 ms: expect tens of KB/s writing, several hundred KB/s reading.
 

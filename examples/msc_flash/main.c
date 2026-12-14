@@ -70,6 +70,7 @@ static usb_msc_flash_t disk;
 
 static struct {
     bool port_open;
+    bool host_ejected;              /* last seen, for the console notice */
     bool format_armed;              /* F pressed, waiting for y */
     uint32_t blocks_seen;
     uint32_t activity_ms;
@@ -245,6 +246,7 @@ static void insert_disk(bool read_only) {
     usb_msc_flash_medium(&disk, &medium);
     medium.read_only = read_only;
     usb_msc_insert(&msc, &medium);
+    app.host_ejected = false;
 }
 
 static void sync_disk(void) {
@@ -334,6 +336,23 @@ static void handle_key(int key) {
     }
 }
 
+/* Says when the host ejects the disk or gets it back. A local insert
+ * clears host_ejected itself, so it is not reported twice. */
+static void report_host_eject(void) {
+    bool ejected = usb_msc_ejected_by_host(&msc);
+
+    if (ejected == app.host_ejected) {
+        return;
+    }
+    app.host_ejected = ejected;
+
+    if (ejected) {
+        printf("\r\nthe host ejected the disk: 'i' puts it back\r\n");
+    } else if (usb_msc_present(&msc)) {
+        printf("\r\nthe disk is back with the host\r\n");
+    }
+}
+
 /* Opening the port shows the banner */
 static void console_poll(void) {
     bool open = usb_cdc_connected(&serial);
@@ -347,6 +366,7 @@ static void console_poll(void) {
     while ((key = usb_cdc_read_char(&serial)) >= 0) {
         handle_key(key);
     }
+    report_host_eject();
 }
 
 /* ------------------------------------------------------------------------- */

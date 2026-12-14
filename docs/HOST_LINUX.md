@@ -9,6 +9,7 @@ Contents:
 
 1. [NAT](#1-nat)
 2. [Bridging](#2-bridging)
+3. [Mass storage: eject from a remote session](#3-mass-storage-eject-from-a-remote-session)
 
 ---
 
@@ -175,3 +176,42 @@ nmcli connection delete br0 bridge-slave-eth0 bridge-slave-enx001122334455
 The Pico's interface must be up and a member before the device will get an
 answer. `bridge link show` lists the members; `ip -br addr` shows where the
 addresses ended up.
+
+---
+
+## 3. Mass storage: eject from a remote session
+
+In a remote desktop session, polkit does not count the user as the active
+local session. udisks then asks for a password to eject, unmount or power
+off the disk. GNOME's "Writing data… should not be unplugged" notice
+appears because the unmount runs over about 1.5 s while the prompt is open
+(see [USING.md](USING.md), section 14).
+
+To allow these actions without a password for one user (here `pico`), add
+`/etc/polkit-1/rules.d/50-udisks-eject.rules`:
+
+```javascript
+polkit.addRule(function(action, subject) {
+    var allowed = [
+        "org.freedesktop.udisks2.eject-media",
+        "org.freedesktop.udisks2.eject-media-other-seat",
+        "org.freedesktop.udisks2.filesystem-unmount-others",
+        "org.freedesktop.udisks2.power-off-drive",
+        "org.freedesktop.udisks2.power-off-drive-other-seat"
+    ];
+    if (subject.user == "pico" && allowed.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+});
+```
+
+The rule takes effect at once. Mounting and formatting keep their normal
+rules. Releases with polkit 0.105 (`pkaction --version`), such as Ubuntu
+22.04 and earlier, read `.pkla` files in
+`/etc/polkit-1/localauthority/50-local.d/` instead.
+
+To see the desktop's notices as text, with timestamps:
+
+```sh
+dbus-monitor "interface='org.gtk.Notifications'"
+```
