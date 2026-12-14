@@ -418,9 +418,13 @@
 #define PICO_USB_MSC_FLASH_FORMAT_IF_BLANK  1
 #endif
 
-/* Volume label given by that format, at most 11 characters */
+/* Volume label given by that format, at most 11 characters: the chip */
 #ifndef PICO_USB_MSC_FLASH_LABEL
-#define PICO_USB_MSC_FLASH_LABEL            "PICO"
+#if defined(PICO_RP2040) && PICO_RP2040
+#define PICO_USB_MSC_FLASH_LABEL            "RP2040"
+#else
+#define PICO_USB_MSC_FLASH_LABEL            "RP2350"
+#endif
 #endif
 
 /* ------------------------------------------------------------------------- */

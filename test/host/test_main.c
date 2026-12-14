@@ -7468,7 +7468,7 @@ TEST(test_msc_flash_formats_a_blank_disk) {
     r = scsi_read(0, 8);
     CHECK_EQ(r.status, 0);
     CHECK(memcmp(bot_data + 54, "FAT12   ", 8) == 0);
-    CHECK(memcmp(bot_data + 43, "PICO       ", 11) == 0);
+    CHECK(memcmp(bot_data + 43, "RP2350     ", 11) == 0);
     CHECK_EQ(bot_data[11] | bot_data[12] << 8, 512);
     CHECK_EQ(bot_data[13], 1);                      /* blocks per cluster */
     CHECK_EQ(bot_data[19] | bot_data[20] << 8, PICO_USB_MSC_FLASH_SIZE / BLOCK);
@@ -7478,7 +7478,7 @@ TEST(test_msc_flash_formats_a_blank_disk) {
     CHECK_EQ(bot_data[1 * BLOCK + 0], 0xF8);
     CHECK_EQ(bot_data[1 * BLOCK + 2], 0xFF);
     CHECK_EQ(bot_data[4 * BLOCK + 0], 0xF8);
-    CHECK(memcmp(bot_data + 7 * BLOCK, "PICO       ", 11) == 0);
+    CHECK(memcmp(bot_data + 7 * BLOCK, "RP2350     ", 11) == 0);
     CHECK_EQ(bot_data[7 * BLOCK + 11], 0x08);
 
     /* a disk with data on it is left alone */

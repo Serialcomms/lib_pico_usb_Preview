@@ -211,8 +211,9 @@ RP2350.
 
 A USB disk in the board's own flash, with a CDC serial console:
 `pico_usb_msc_flash` ([USING.md](USING.md#14-mass-storage)). The first boot
-finds the disk blank and formats it FAT12, labelled `PICO`; after that it
-keeps its files across reboots and UF2 updates.
+finds the disk blank and formats it FAT12, labelled with the chip
+(`RP2040` or `RP2350`); after that it keeps its files across reboots and
+UF2 updates.
 
 ```sh
 cd examples/msc_flash
