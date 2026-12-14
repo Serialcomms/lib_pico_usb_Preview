@@ -3,8 +3,8 @@
 A small, readable USB device stack for the Raspberry Pi RP2040 and RP2350,
 written for the Pico C SDK as a replacement for TinyUSB in C projects.
 
-Beta: USB core, CDC, HID and NCM are tested on hardware against Windows 10,
-Ubuntu and macOS hosts. Sections below expand on tap.
+Beta: USB core, CDC, HID, NCM and mass storage are tested on hardware
+against Windows 10, Ubuntu and macOS hosts. Sections below expand on tap.
 
 <details>
 <summary><b>Features</b></summary>
@@ -19,7 +19,9 @@ Ubuntu and macOS hosts. Sections below expand on tap.
   application claim frames before lwIP sees them. The device never serves
   DHCP ([DESIGN.md](docs/DESIGN.md), "Why a USB device does not serve DHCP").
 * Optional USB disk in the board's own flash (`pico_usb_msc_flash`),
-  FAT12-formatted on first use, surviving UF2 updates.
+  FAT12-formatted on first use, surviving UF2 updates. The companion
+  library [lib_pico_fat12](https://github.com/Serialcomms/lib_pico_fat12)
+  lets the device's own code create and read files on it.
 * Optional telnet console in place of a USB serial port
   (`pico_usb_ncm_telnet`), or an SSH console with password login
   (`pico_usb_ncm_sshd`).
@@ -41,7 +43,7 @@ Ubuntu and macOS hosts. Sections below expand on tap.
 | Throughput (`ncm_iperf`) | Ubuntu: 6.6 Mbit/s in, 7.7 Mbit/s out, 68% and 79% of the full-speed USB ceiling |
 | Telnet and raw TCP console (`pico_usb_ncm_telnet`) | `ncm_http` on hardware |
 | SSH client (`pico_usb_ncm_ssh`) | `ssh_client` on RP2040 and RP2350 against OpenSSH |
-| Mass storage and the flash disk (`pico_usb_msc_flash`) | Simulated controller and a RAM flash only; not yet on hardware |
+| Mass storage and the flash disk (`pico_usb_msc_flash`) | Ubuntu (Pico 2: read, write, eject and reinsert), Windows 10 (eject and reinsert) |
 | SSH console server (`pico_usb_ncm_sshd`) | OpenSSH 9.6 and PuTTY `plink` against the server on a PC (`test/sshd`); not yet on hardware |
 
 Not yet tested: Windows 11, bridged rather than shared host networking,
@@ -70,13 +72,27 @@ warning-free for both chips.
 </details>
 
 <details>
+<summary><b>Companion library: files on the flash disk</b></summary>
+
+[lib_pico_fat12](https://github.com/Serialcomms/lib_pico_fat12) is a small
+FAT12 library for the device's side of the flash disk: 8.3 names,
+subdirectories, and the usual open, read, write, seek, rename, remove and
+directory calls. Its USB adapter takes the disk from the host while the
+device works on it and gives it back afterwards, so the host never sees a
+half-written file. `examples/flash_files` there shows both sides at once:
+the board is a USB disk and a serial console, and keeps a boot counter and
+log on the disk.
+
+</details>
+
+<details>
 <summary><b>Quick start</b></summary>
 
 To try it without building anything, each
 [release](../../releases) carries `examples/ncm_http` with the telnet
-console, prebuilt for the Raspberry Pi Pico and Pico 2 and the Pimoroni
-Tiny 2040 and Tiny 2350. Releases are built
-from source by `.github/workflows/build.yml` when a `v*` tag is pushed.
+console and `examples/msc_flash`, prebuilt for the Raspberry Pi Pico and
+Pico 2 and the Pimoroni Tiny 2040 and Tiny 2350. Releases are built from
+source by `.github/workflows/build.yml` when a `v*` tag is pushed.
 
 Every project needs these CMake lines; each example below adds its own.
 
@@ -283,6 +299,7 @@ lib_pico_usb/
   lwip/                 lwIP netif glue, DHCP client, lwipopts.h
   telnet/               stdio over TCP: telnet or raw
   ssh/                  SSH-2 client (mbedTLS)
+  sshd/                 SSH-2 console server (mbedTLS)
 examples/               cdc_serial, hid_joystick, ncm_raw, ncm_ntp, ncm_http, ncm_iperf, ssh_client, ssh_server,
                         msc_flash
 test/                   syntax_check.sh and the host test suite
