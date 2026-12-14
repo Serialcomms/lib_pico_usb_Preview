@@ -1,6 +1,7 @@
 # Builds ncm_http (telnet console), msc_flash and ssh_server for the
 # Raspberry Pi Pico and Pico 2 and the Pimoroni Tiny 2040 and Tiny 2350, and
-# runs the host tests, on every push and pull request.
+# runs the host tests, on every push and pull request. One job per board
+# builds all three, so the toolchain is downloaded four times, not twelve.
 #
 # Pushing a tag that starts with "v" also publishes a GitHub release with the
 # ncm_http and msc_flash .uf2 files and their checksums attached. Push the
@@ -30,34 +31,22 @@ env:
 
 jobs:
   firmware:
-    name: ${{ matrix.app.name }} (${{ matrix.board.name }})
+    name: firmware (${{ matrix.name }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        app:
-          - name: ncm_http_telnet
-            dir: ncm_http
-            flags: -DHTTP_CONSOLE=telnet
-            release: true
-          - name: msc_flash
-            dir: msc_flash
-            release: true
-          - name: ssh_server
-            dir: ssh_server
-            flags: -DSSH_PASSWORD=ci-build-check-only
-            release: false
-        board:
+        include:
           - name: pico
-            id: pico
+            board: pico
           - name: pico2
-            id: pico2
+            board: pico2
           # One file for the 2 MB and 8 MB versions
           - name: tiny2040
-            id: pimoroni_tiny2040_2mb
+            board: pimoroni_tiny2040_2mb
           # The board header leaves out the active-low RGB LED
           - name: tiny2350
-            id: pimoroni_tiny2350
+            board: pimoroni_tiny2350
             flags: -DPICO_DEFAULT_LED_PIN_INVERTED=1
 
     steps:
@@ -92,18 +81,27 @@ jobs:
           git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/lwip lib/mbedtls
           echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
 
+      # ssh_server is built only to check it: it has no default password
       - name: Build
         run: |
-          cmake -S examples/${{ matrix.app.dir }} -B build -G Ninja \
-            -DPICO_BOARD=${{ matrix.board.id }} ${{ matrix.app.flags }} ${{ matrix.board.flags }}
-          cmake --build build
-          cp build/${{ matrix.app.dir }}.uf2 "${{ matrix.app.name }}_${{ matrix.board.name }}.uf2"
+          build() {
+            app=$1 dir=$2
+            shift 2
+            cmake -S "examples/$dir" -B "build/$app" -G Ninja \
+              -DPICO_BOARD=${{ matrix.board }} "$@" ${{ matrix.flags }}
+            cmake --build "build/$app"
+          }
+          mkdir -p out
+          build ncm_http_telnet ncm_http -DHTTP_CONSOLE=telnet
+          cp build/ncm_http_telnet/ncm_http.uf2 "out/ncm_http_telnet_${{ matrix.name }}.uf2"
+          build msc_flash msc_flash
+          cp build/msc_flash/msc_flash.uf2 "out/msc_flash_${{ matrix.name }}.uf2"
+          build ssh_server ssh_server -DSSH_PASSWORD=ci-build-check-only
 
       - uses: actions/upload-artifact@v4
-        if: matrix.app.release
         with:
-          name: ${{ matrix.app.name }}_${{ matrix.board.name }}
-          path: ${{ matrix.app.name }}_${{ matrix.board.name }}.uf2
+          name: firmware_${{ matrix.name }}
+          path: out/*.uf2
           if-no-files-found: error
 
   host-tests:
