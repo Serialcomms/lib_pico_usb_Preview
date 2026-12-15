@@ -1240,7 +1240,7 @@ static bool allowed_during_kex(uint8_t msg) {
     return !conn.kex_strict && (msg == MSG_IGNORE || msg == MSG_DEBUG || msg == MSG_UNIMPLEMENTED);
 }
 
-static void handle_transport_message(uint8_t msg, const uint8_t *p, size_t n) {
+static void handle_transport_message(uint8_t msg, const uint8_t *p, size_t n, uint32_t seq) {
     switch (msg) {
     case MSG_KEXINIT:
         if (conn.stage == STAGE_KEXINIT) {
@@ -1269,6 +1269,7 @@ static void handle_transport_message(uint8_t msg, const uint8_t *p, size_t n) {
         break;
 
     default:
+        send_unimplemented(seq);            /* RFC 4253 section 11.4 */
         break;
     }
 }
@@ -1329,7 +1330,7 @@ static void handle_packet(const uint8_t *payload, size_t len, uint32_t seq) {
     } else if (msg == MSG_IGNORE || msg == MSG_DEBUG || msg == MSG_UNIMPLEMENTED) {
         /* nothing to do */
     } else if (msg >= MSG_KEXINIT && msg <= 49) {
-        handle_transport_message(msg, payload, len);
+        handle_transport_message(msg, payload, len, seq);
     } else if (msg == MSG_SERVICE_REQUEST || (msg >= MSG_USERAUTH_REQUEST && msg <= 79)) {
         handle_auth_message(msg, payload, len);
     } else if (msg >= MSG_GLOBAL_REQUEST && msg <= 127) {
