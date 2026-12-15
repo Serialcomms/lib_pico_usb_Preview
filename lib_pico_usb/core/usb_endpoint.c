@@ -308,24 +308,39 @@ usb_endpoint_t *usb_endpoint_open(uint8_t address, uint8_t transfer_type, uint16
     return ep;
 }
 
-/* Stop any transfer the controller may still be running on this endpoint.
- * RP2040-E2: the ABORT register only works on B2 silicon and later. */
-static void buffers_abort(usb_endpoint_t *ep) {
+/* RP2040-E2: the ABORT register only works on B2 silicon and later */
+static bool abort_usable(void) {
+#if defined(PICO_RP2040) && PICO_RP2040
+    return rp2040_chip_version() >= 2;
+#else
+    return true;
+#endif
+}
+
+/* Stop any transfer the controller may still be running on this endpoint
+ * and set both buffer control words to buffer_state. They are written
+ * while ABORT still holds the endpoint, as ep0_abort() does: released
+ * first, a buffer still marked AVAILABLE could take one more packet,
+ * which would be ACKed to the host and then dropped. */
+static void buffers_abort(usb_endpoint_t *ep, uint16_t buffer_state) {
     uint8_t number = usb_endpoint_number(ep->address);
     uint32_t mask = 1u << (number * 2 + (usb_endpoint_is_in(ep->address) ? 0 : 1));
+    bool abort_available = abort_usable();
 
-#if defined(PICO_RP2040) && PICO_RP2040
-    if (rp2040_chip_version() < 2) {
-        return;
+    if (abort_available) {
+        usb_hw_set->abort = mask;
+        while ((usb_hw->abort_done & mask) == 0) {
+            /* a few bus cycles at most */
+        }
     }
-#endif
 
-    usb_hw_set->abort = mask;
-    while ((usb_hw->abort_done & mask) == 0) {
-        /* a few bus cycles at most */
+    ep->buffer_control[0] = buffer_state;
+    ep->buffer_control[1] = buffer_state;
+
+    if (abort_available) {
+        usb_hw_clear->abort_done = mask;
+        usb_hw_clear->abort = mask;
     }
-    usb_hw_clear->abort_done = mask;
-    usb_hw_clear->abort = mask;
 }
 
 void usb_endpoint_close(usb_endpoint_t *ep) {
@@ -333,10 +348,8 @@ void usb_endpoint_close(usb_endpoint_t *ep) {
         return;
     }
 
-    buffers_abort(ep);
+    buffers_abort(ep, 0);
     *ep->endpoint_control = 0;
-    ep->buffer_control[0] = 0;
-    ep->buffer_control[1] = 0;
     ep->open = false;
 
     e15_track_bulk_in_open(ep, false);
@@ -711,9 +724,7 @@ void usb_endpoint_set_halt(usb_endpoint_t *ep, bool halted) {
     }
 
     if (halted) {
-        buffers_abort(ep);
-        ep->buffer_control[0] = USB_BUF_STALL;
-        ep->buffer_control[1] = USB_BUF_STALL;
+        buffers_abort(ep, USB_BUF_STALL);
         ep->armed[0] = false;
         ep->armed[1] = false;
         ep->pending[0] = false;
