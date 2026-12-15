@@ -465,7 +465,8 @@ while (true) {
 
 `pico_usb_ncm_sshd` is the telnet console's encrypted, password-protected
 alternative: the host runs `ssh pico@<device>` (`rp2350.local` with an mDNS
-responder, as `ssh_server` has) and gets `printf` and `getchar`. Needs the SDK's mbedTLS, as the client does.
+responder, as `ssh_server` has) and gets `printf` and `getchar`. Needs the
+SDK's mbedTLS, as the client does.
 
 ```c
 #include "pico_usb/usb_ncm_sshd.h"
