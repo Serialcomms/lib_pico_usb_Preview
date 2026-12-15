@@ -35,6 +35,7 @@
 #include "mbedtls/ecp.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/md.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/sha256.h"
 
 #include <stdio.h>
@@ -604,6 +605,19 @@ static void derive(uint8_t letter, uint8_t *out, size_t n) {
     uint8_t block[32];
     sha256_of(h_scratch, w.len, block);
     memcpy(out, block, n);
+    mbedtls_platform_zeroize(block, sizeof block);
+}
+
+/* Once the keys are derived, nothing that gave them is needed: K, the
+ * scratch copy of K || H, H itself, and the ephemeral ECDH key. The
+ * session id stays, for a later key exchange. */
+static void forget_key_exchange(void) {
+    mbedtls_platform_zeroize(ssh.kmpint, sizeof ssh.kmpint);
+    ssh.kmpint_len = 0;
+    mbedtls_platform_zeroize(h_scratch, sizeof h_scratch);
+    mbedtls_platform_zeroize(ssh.exchange_hash, sizeof ssh.exchange_hash);
+    mbedtls_ecdh_free(&ssh.ecdh);
+    mbedtls_ecdh_init(&ssh.ecdh);
 }
 
 static void install_keys(void) {
@@ -628,7 +642,9 @@ static void install_keys(void) {
     memset(ssh.in_stream, 0, SSH_AES_BLOCK);
     ssh.in_stream_off = 0;
 
-    memset(key, 0, sizeof key);
+    mbedtls_platform_zeroize(key, sizeof key);
+    mbedtls_platform_zeroize(iv, sizeof iv);
+    forget_key_exchange();
 }
 
 /* ------------------------------------------------------------------------- */
