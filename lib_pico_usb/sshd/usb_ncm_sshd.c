@@ -190,6 +190,8 @@ typedef struct {
     uint32_t remote_max_packet;
     uint32_t local_window;          /* bytes the client may still send */
     bool close_sent;
+    bool logout_waiting;            /* logout asked for: output queued then, then the end */
+    uint32_t logout_output_left;    /* bytes of that output still to send */
 } connection_t;
 
 static struct {
@@ -245,6 +247,16 @@ static uint32_t console_tx_peek(uint8_t *dst, uint32_t len) {
 
     critical_section_enter_blocking(&server.lock);
     count = usb_ring_buffer_peek(&server.tx, dst, len);
+    critical_section_exit(&server.lock);
+
+    return count;
+}
+
+static uint32_t console_tx_count(void) {
+    uint32_t count;
+
+    critical_section_enter_blocking(&server.lock);
+    count = usb_ring_buffer_count(&server.tx);
     critical_section_exit(&server.lock);
 
     return count;
@@ -1348,6 +1360,10 @@ static uint32_t output_chunk_limit(void) {
     uint32_t limit = min_u32(conn.remote_window, min_u32(conn.remote_max_packet, CHANNEL_CHUNK_MAX));
     size_t overhead = 9 + 5 + PAD_MAX + MAC_LEN;
 
+    if (conn.logout_waiting) {
+        limit = min_u32(limit, conn.logout_output_left);   /* nothing written after the logout */
+    }
+
     return out_room() > overhead ? min_u32(limit, (uint32_t) (out_room() - overhead)) : 0;
 }
 
@@ -1372,6 +1388,9 @@ static bool send_console_chunk(void) {
     packet_end(9 + count);
 
     console_tx_skip(count);
+    if (conn.logout_waiting) {
+        conn.logout_output_left -= count;
+    }
     conn.remote_window -= count;
     server.stats.bytes_sent += count;
     return true;
@@ -1386,10 +1405,16 @@ static void send_console_output(void) {
 /* Logout                                                                    */
 /* ------------------------------------------------------------------------- */
 
+/* The three packets of send_session_end(), each with a payload of at most
+ * SESSION_END_PAYLOAD_MAX bytes */
+#define SESSION_END_PAYLOAD_MAX 32u
+#define SESSION_END_ROOM        (3u * (5u + SESSION_END_PAYLOAD_MAX + PAD_MAX + MAC_LEN))
+
 /* exit-status 0, then EOF and CLOSE (RFC 4254 sections 5.3 and 6.10): the
- * client ends as it would after a shell's exit, with status 0 */
+ * client ends as it would after a shell's exit, with status 0. The caller
+ * makes sure SESSION_END_ROOM is free, so none of the three is dropped. */
 static void send_session_end(void) {
-    uint8_t buf[32];
+    uint8_t buf[SESSION_END_PAYLOAD_MAX];
     sshd_wbuf_t w;
 
     sshd_w_init(&w, buf, sizeof buf);
@@ -1412,19 +1437,31 @@ static void send_session_end(void) {
     conn.close_sent = true;
 }
 
-/* What output the window and buffer allow goes first, then the end */
+/* The output queued when the logout was asked for goes first, however
+ * many polls the client's window and TCP take to carry it, then the end
+ * once the output buffer has room for all of it. Sent any earlier, the
+ * end's packets could be dropped for lack of room and the client would see
+ * the connection close without an exit status. Output written after the
+ * logout is not sent. */
 static void logout_poll(void) {
     if (!server.logout_requested) {
         return;
     }
 
-    server.logout_requested = false;
-
     if (conn.stage != STAGE_OPEN || conn.closing) {
+        server.logout_requested = false;
         return;
     }
 
-    send_console_output();
+    if (!conn.logout_waiting) {
+        conn.logout_waiting = true;
+        conn.logout_output_left = console_tx_count();
+    }
+    if (conn.logout_output_left > 0 || out_room() < SESSION_END_ROOM) {
+        return;
+    }
+
+    server.logout_requested = false;
     send_session_end();
     conn.closing = true;
     server.session_open = false;

@@ -143,6 +143,14 @@ grep -q "bye" "$WORK/logout.out" && [ "$LOGOUT_STATUS" = 0 ] \
     && pass "usb_ncm_sshd_logout(): output delivered, ssh exits with status 0" \
     || fail "logout (ssh exit $LOGOUT_STATUS)" "$WORK/logout.out"
 
+printf 'BIGLOGOUT\r' | timeout 10 sshpass -p secret ssh $SSH_OPTS -o StrictHostKeyChecking=yes -tt pico@192.168.77.2 \
+    > "$WORK/biglogout.out" 2>&1
+LOGOUT_STATUS=$?
+LINES=$(grep -c "^big logout output line" "$WORK/biglogout.out")
+[ "$LINES" = 30 ] && grep -q "bye" "$WORK/biglogout.out" && [ "$LOGOUT_STATUS" = 0 ] \
+    && pass "logout behind 3 KB of output: all of it delivered, ssh exits with status 0" \
+    || fail "logout behind output ($LINES of 30 lines, ssh exit $LOGOUT_STATUS)" "$WORK/biglogout.out"
+
 echo "== key exchange name and strict KEX"
 sshpass -p secret ssh $SSH_OPTS -o StrictHostKeyChecking=yes -o KexAlgorithms=curve25519-sha256@libssh.org \
     -vvv -tt pico@192.168.77.2 < /dev/null > "$WORK/libssh.out" 2>&1 &
