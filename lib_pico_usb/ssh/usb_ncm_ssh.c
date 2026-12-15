@@ -370,20 +370,28 @@ static void sha256_of(const uint8_t *d, size_t n, uint8_t out[32]) {
     mbedtls_sha256(d, n, out, 0);
 }
 
-static void hmac_sha256(const uint8_t key[32], uint32_t seq, const uint8_t *data, size_t n,
+/* False if mbedTLS could not compute it (mbedtls_md_setup() allocates
+ * from the heap); out is then zero, never left as an earlier MAC */
+static bool hmac_sha256(const uint8_t key[32], uint32_t seq, const uint8_t *data, size_t n,
                         uint8_t out[32]) {
     mbedtls_md_context_t md;
     uint8_t seq_be[4] = { (uint8_t) (seq >> 24), (uint8_t) (seq >> 16), (uint8_t) (seq >> 8),
                           (uint8_t) seq };
+    bool ok;
 
+    memset(out, 0, 32);
     mbedtls_md_init(&md);
-    if (mbedtls_md_setup(&md, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0) {
-        mbedtls_md_hmac_starts(&md, key, 32);
-        mbedtls_md_hmac_update(&md, seq_be, 4);
-        mbedtls_md_hmac_update(&md, data, n);
-        mbedtls_md_hmac_finish(&md, out);
-    }
+    ok = mbedtls_md_setup(&md, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0
+         && mbedtls_md_hmac_starts(&md, key, 32) == 0
+         && mbedtls_md_hmac_update(&md, seq_be, 4) == 0
+         && mbedtls_md_hmac_update(&md, data, n) == 0
+         && mbedtls_md_hmac_finish(&md, out) == 0;
     mbedtls_md_free(&md);
+
+    if (!ok) {
+        memset(out, 0, 32);
+    }
+    return ok;
 }
 
 /* Constant-time comparison, for MACs */
@@ -544,7 +552,10 @@ static bool send_payload(const uint8_t *payload, size_t len) {
 
     uint8_t *dst = wire_out + ssh.wire_out_len;
     if (ssh.out_encrypted) {
-        hmac_sha256(ssh.out_mac_key, ssh.out_seq, pkt_plain, total, dst + total);
+        if (!hmac_sha256(ssh.out_mac_key, ssh.out_seq, pkt_plain, total, dst + total)) {
+            fail("MAC computation failed");
+            return false;
+        }
         mbedtls_aes_crypt_ctr(&ssh.out_aes, total, &ssh.out_stream_off, ssh.out_counter,
                               ssh.out_stream, pkt_plain, dst);
         ssh.wire_out_len += total + mac;
@@ -1387,7 +1398,10 @@ static void process_input(void) {
             mbedtls_aes_crypt_ctr(&ssh.in_aes, 4 + packet_len, &ssh.in_stream_off, ssh.in_counter,
                                   ssh.in_stream, wire_in, rx_plain);
             uint8_t expect[32];
-            hmac_sha256(ssh.in_mac_key, ssh.in_seq, rx_plain, 4 + packet_len, expect);
+            if (!hmac_sha256(ssh.in_mac_key, ssh.in_seq, rx_plain, 4 + packet_len, expect)) {
+                fail("MAC computation failed");
+                return;
+            }
             if (!mac_equal(expect, wire_in + 4 + packet_len, SSH_MAC_LEN)) {
                 fail("MAC check failed");
                 return;
