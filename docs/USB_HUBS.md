@@ -75,7 +75,7 @@ never got control would not enumerate on a root port either.
    the hub is at fault.
 
 5. Stress test: reboot the device from its console about a dozen times
-   (for example the `R` key in `msc_flash` and `flash_files`), and replug
+   (for example the `r` key in `msc_flash`, `R` in `flash_files`), and replug
    it a few times. A suitable hub shows a clean enumeration every time.
 
 ## Hubs tested

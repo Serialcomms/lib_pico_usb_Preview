@@ -25,7 +25,8 @@
  *       ...
  *   }
  *
- * Then, from the host: ssh pico@rp2350.local
+ * Then, from the host: ssh pico@<device address> (rp2350.local needs an mDNS
+ * responder in the application, as examples/ssh_server has)
  *
  * ALGORITHMS. Exactly one of each, all in OpenSSH's and PuTTY's defaults:
  *

@@ -8,11 +8,13 @@ test/host/run.sh ~/pico-sdk         # PC build with a simulated controller
 sudo test/sshd/run.sh ~/pico-sdk    # the SSH server against real SSH clients
 ```
 
-Both include the lwIP layer when the SDK's lwIP submodule is fetched, and
-skip it with a note otherwise.
+`syntax_check.sh` and `host/run.sh` include the lwIP layer when the SDK's
+lwIP submodule is fetched, and skip it with a note otherwise; `sshd/run.sh`
+needs lwIP and mbedTLS.
 
-The host tests use the default compile-time options; test non-default
-configurations separately:
+The host tests use the default compile-time options, except
+`PICO_USB_MSC_RECONNECT_MS=1000`, and run once per addressing mode (static,
+DHCP client); test other non-default configurations separately:
 
 ```sh
 CC='cc -DPICO_USB_NCM_NTB_IN_SIZE=4096 -DPICO_USB_NCM_NTB_OUT_SIZE=4096' \

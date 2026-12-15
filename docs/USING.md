@@ -124,7 +124,7 @@ dropped. `examples/ncm_raw` answers ARP and ping by hand with this API.
 
 `pico_usb_ncm_lwip` puts lwIP on the frames. By default the device takes a
 DHCP lease from the host's network, as `ncm_ntp` and `ncm_http` do. With a
-fixed address (`PICO_USB_NCM_LWIP_ADDRESSING=0`, untested on hardware):
+fixed address (`PICO_USB_NCM_LWIP_ADDRESSING=0`, as `ssh_client` uses):
 
 ```c
 #include "pico_usb/usb_ncm_lwip.h"
@@ -365,7 +365,9 @@ while (true) {
 }
 ```
 
-From the host: `telnet rp2350.local`.
+From the host: `telnet` to the device's address, or to `rp2350.local` if
+the application runs an mDNS responder as `ncm_http` does (the library has
+none of its own).
 
 * **Telnet (the default).** The device offers ECHO and SUPPRESS-GO-AHEAD
   on connecting, so the client sends each key as it is pressed and stops
@@ -462,8 +464,8 @@ while (true) {
 ## 13. SSH console server
 
 `pico_usb_ncm_sshd` is the telnet console's encrypted, password-protected
-alternative: the host runs `ssh pico@rp2350.local` and gets `printf` and
-`getchar`. Needs the SDK's mbedTLS, as the client does.
+alternative: the host runs `ssh pico@<device>` (`rp2350.local` with an mDNS
+responder, as `ssh_server` has) and gets `printf` and `getchar`. Needs the SDK's mbedTLS, as the client does.
 
 ```c
 #include "pico_usb/usb_ncm_sshd.h"
@@ -625,7 +627,7 @@ usb_device_init(&device_config);
     by default, because an ejected disk should stay ejected. When it is
     set, a suspend that starts within `PICO_USB_MSC_RECONNECT_ARM_MS`
     (5 s) of a host stop or eject, and lasts `PICO_USB_MSC_RECONNECT_MS`
-    (1 s), is taken as a power-off. The device then:
+    (e.g. 1000), is taken as a power-off. The device then:
     1. drops its pull-up for `PICO_USB_MSC_RECONNECT_GAP_MS` (500 ms);
     2. puts the disk back;
     3. connects again.

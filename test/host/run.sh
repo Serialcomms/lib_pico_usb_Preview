@@ -44,11 +44,11 @@ fi
 
 # PICO_USB_NCM_LWIP_ADDRESSING is a compile-time choice - deliberately, so
 # that "DHCP server and client at once" is not a state the library can be
-# built in - so one binary cannot cover all three. The suite is therefore
+# built in - so one binary cannot cover both. The suite is therefore
 # built and run once per mode, and test_main.c runs the tests that apply.
 #
 # The shared tests run in every mode, which is not waste: it proves the
-# library builds and behaves in all three, and a mode-specific #if that
+# library builds and behaves in each, and a mode-specific #if that
 # accidentally removes something shared shows up as a falling count.
 build_and_run() {
     mode_value=$1

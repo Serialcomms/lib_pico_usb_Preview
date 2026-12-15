@@ -245,7 +245,8 @@ version is a new device to Windows:
 cmake -B build -DDEVICE_VERSION=0x0101 ...
 ```
 
-`examples/ncm_ntp` has this as a CMake option.
+`ncm_ntp`, `ncm_http`, `ncm_iperf`, `ssh_server` and `msc_flash` have this
+as a CMake option.
 
 **2. Remove the device record.** Administrator prompt, board plugged in:
 

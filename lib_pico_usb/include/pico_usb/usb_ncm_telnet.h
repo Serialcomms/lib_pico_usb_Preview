@@ -18,7 +18,8 @@
  *       ...
  *   }
  *
- * Then, from the host: telnet rp2350.local
+ * Then, from the host: telnet <device address> (rp2350.local needs an mDNS
+ * responder in the application, as examples/ncm_http has)
  *
  * TELNET. On connecting the device offers ECHO and SUPPRESS-GO-AHEAD, so a
  * telnet client sends each key as it is pressed and stops echoing it: the
