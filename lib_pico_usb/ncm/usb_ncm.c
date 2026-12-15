@@ -508,9 +508,13 @@ static bool tx_build_block(usb_ncm_t *ncm) {
 /* USB 2.0 section 5.8.3: a bulk transfer ends with a packet shorter than
  * wMaxPacketSize, so a block whose length is an exact multiple of 64 needs
  * an empty packet after it for the host to see the end of the NTB. Windows
- * 10's UsbNcm.sys is the host most particular about this. */
-static bool tx_block_needs_zero_length_packet(uint16_t block_length) {
-    return (block_length % NCM_BULK_PACKET_SIZE) == 0;
+ * 10's UsbNcm.sys is the host most particular about this. A block of
+ * exactly dwNtbInMaxSize fills the host's read, which ends there: an empty
+ * packet after it would complete the host's next read with nothing (Linux's
+ * u_ether gadget sends none in this case either). Mirrors the receive side
+ * in rx_complete_block(). */
+static bool tx_block_needs_zero_length_packet(const usb_ncm_t *ncm, uint16_t block_length) {
+    return (block_length % NCM_BULK_PACKET_SIZE) == 0 && block_length < ncm->ntb_in_size;
 }
 
 static bool tx_send_next_packet(usb_ncm_t *ncm) {
@@ -524,7 +528,7 @@ static bool tx_send_next_packet(usb_ncm_t *ncm) {
     ncm->tx_ntb_sent = (uint16_t) (ncm->tx_ntb_sent + chunk);
 
     if (ncm->tx_ntb_sent >= ncm->tx_ntb_len) {
-        ncm->tx_zero_length_needed = tx_block_needs_zero_length_packet(ncm->tx_ntb_len);
+        ncm->tx_zero_length_needed = tx_block_needs_zero_length_packet(ncm, ncm->tx_ntb_len);
         ncm->tx_ntb_len = 0;
         ncm->tx_ntb_sent = 0;
     }

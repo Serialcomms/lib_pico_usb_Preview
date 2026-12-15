@@ -3292,6 +3292,42 @@ TEST(test_ncm_transmit_zero_length_packet) {
     CHECK_EQ(sim_zero_length_packets_received() - zlps, 1);
 }
 
+/* A block of exactly dwNtbInMaxSize ends the host's read by its length: no
+ * empty packet follows, or the host's next read completes empty */
+TEST(test_ncm_transmit_full_block_has_no_zero_length_packet) {
+    static uint8_t frame[2][1008];
+    uint8_t small[60];
+    uint8_t block[PICO_USB_NCM_NTB_IN_SIZE];
+    uint16_t index[PICO_USB_NCM_MAX_DATAGRAMS_IN];
+    uint16_t length[PICO_USB_NCM_MAX_DATAGRAMS_IN];
+    uint8_t packet[64];
+    uint16_t len;
+    uint16_t block_len;
+    int zero_length;
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+
+    /* The first frame leaves on its own (see test_ncm_transmit_aggregates);
+     * the two behind it share the next block: 12 + 1008 + 1008 + a 20 byte
+     * pointer table = 2048 */
+    make_frame(small, sizeof(small), 1);
+    make_frame(frame[0], sizeof(frame[0]), 2);
+    make_frame(frame[1], sizeof(frame[1]), 3);
+    CHECK(usb_ncm_write_frame(&net, small, sizeof(small)));
+    CHECK(usb_ncm_write_frame(&net, frame[0], sizeof(frame[0])));
+    CHECK(usb_ncm_write_frame(&net, frame[1], sizeof(frame[1])));
+
+    CHECK(ntb_collect(NCM_BULK_EP, block, sizeof(block), NULL) > 0);
+    block_len = ntb_collect(NCM_BULK_EP, block, sizeof(block), &zero_length);
+    CHECK_EQ(block_len, PICO_USB_NCM_NTB_IN_SIZE);
+    CHECK_EQ(zero_length, 0);
+    CHECK_EQ(sim_in_poll(NCM_BULK_EP, packet, &len), SIM_NAK);
+    CHECK_EQ(ntb_extract(block, block_len, index, length, PICO_USB_NCM_MAX_DATAGRAMS_IN), 2);
+    CHECK_EQ(memcmp(block + index[1], frame[1], sizeof(frame[1])), 0);
+}
+
 /* The transmit queue is the application's back pressure: it is told when a
  * frame will not fit rather than having one dropped for it */
 TEST(test_ncm_transmit_queue_full) {
@@ -8153,6 +8189,7 @@ int main(void) {
     run_test_ncm_transmit_aggregates();
     run_test_ncm_transmit_mtu_frame();
     run_test_ncm_transmit_zero_length_packet();
+    run_test_ncm_transmit_full_block_has_no_zero_length_packet();
     run_test_ncm_transmit_queue_full();
     run_test_ncm_receive_single_frame();
     run_test_ncm_receive_aggregated_frames();
