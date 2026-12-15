@@ -629,23 +629,17 @@ static void handle_version(void) {
     conn.stage = STAGE_KEXINIT;
 }
 
-static bool kex_name_ours(const uint8_t *name, size_t n) {
-    return sshd_str_is(name, n, KEX_NAME) || sshd_str_is(name, n, KEX_NAME_LIBSSH);
-}
-
 static bool client_offers_our_kex(const uint8_t *list, size_t n) {
     return sshd_list_has(list, n, KEX_NAME) || sshd_list_has(list, n, KEX_NAME_LIBSSH);
 }
 
-/* The client's guess is right only if its first choices are what was agreed */
+/* RFC 4253 section 7: the client's guess is right only if its first key
+ * exchange and host key algorithms are exactly the server's first ones.
+ * The client judges it the same way (OpenSSH compares the names), so a
+ * client listing curve25519-sha256@libssh.org first sends KEX_ECDH_INIT
+ * again even though the algorithm is the same. */
 static bool client_guess_right(const uint8_t *kex, size_t kex_n, const uint8_t *hostkey, size_t hostkey_n) {
-    size_t first = 0;
-
-    while (first < kex_n && kex[first] != ',') {
-        first++;
-    }
-
-    return kex_name_ours(kex, first) && sshd_list_first_is(hostkey, hostkey_n, HOSTKEY_NAME);
+    return sshd_list_first_is(kex, kex_n, KEX_NAME) && sshd_list_first_is(hostkey, hostkey_n, HOSTKEY_NAME);
 }
 
 static bool client_offers_ours(const uint8_t *lists[10], const size_t len[10]) {
