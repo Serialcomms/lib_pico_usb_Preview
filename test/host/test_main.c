@@ -1124,6 +1124,62 @@ TEST(test_cdc_held_packet_released_by_empty_read) {
     CHECK_EQ(sim_out_send(CDC_BULK_EP, packet, 64), SIM_OK);
 }
 
+/* The race test_cdc_held_packet_released_by_empty_read cannot reach: the
+ * reader on the other core empties the ring and finds the endpoint not yet
+ * held, between the interrupt's refusal and its setting out_held. The
+ * endpoint's second offer must take the packet, or an application that
+ * reads only while usb_cdc_available() is non-zero never reads again. */
+extern void (*usb_endpoint_test_refusal_hook)(usb_endpoint_t *ep);
+
+static uint32_t race_bytes_read;
+
+static void cdc_read_in_refusal_window(usb_endpoint_t *ep) {
+    uint8_t buf[PICO_USB_CDC_RX_BUFFER_SIZE];
+
+    (void) ep;
+    usb_endpoint_test_refusal_hook = NULL;          /* once */
+    race_bytes_read += usb_cdc_read(&serial, buf, sizeof(buf));
+}
+
+static void cdc_read_while_available(void) {
+    uint8_t buf[64];
+
+    while (usb_cdc_available(&serial) > 0) {
+        race_bytes_read += usb_cdc_read(&serial, buf, sizeof(buf));
+    }
+}
+
+TEST(test_cdc_reader_in_refusal_window_does_not_stall) {
+    uint8_t packet[64];
+    uint32_t packets_sent = 0;
+
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+    open_port();
+    memset(packet, 'w', sizeof(packet));
+    race_bytes_read = 0;
+    usb_endpoint_test_refusal_hook = cdc_read_in_refusal_window;
+
+    while (sim_out_send(CDC_BULK_EP, packet, 64) == SIM_OK) {
+        packets_sent++;
+    }
+    CHECK(usb_endpoint_test_refusal_hook == NULL);  /* the window was reached */
+
+    /* Not stalled: either data to read, or the endpoint not held */
+    CHECK(usb_cdc_available(&serial) > 0 || !usb_endpoint_out_is_held(serial.out_ep));
+
+    /* An application gated on usb_cdc_available() gets every byte the host
+     * sent, and the host can send again */
+    cdc_read_while_available();
+    for (int i = 0; i < 8; i++) {
+        CHECK_EQ(sim_out_send(CDC_BULK_EP, packet, 64), SIM_OK);
+        packets_sent++;
+        cdc_read_while_available();
+    }
+    CHECK_EQ(race_bytes_read, packets_sent * 64);
+    usb_endpoint_test_refusal_hook = NULL;
+}
+
 TEST(test_disconnect_while_configured) {
     uint8_t packet[64];
     uint16_t len;
@@ -3512,6 +3568,85 @@ TEST(test_ncm_receive_callback) {
     CHECK_EQ(usb_ncm_frames_received(&net), 6);
 }
 
+/* As test_cdc_reader_in_refusal_window_does_not_stall, for NCM: the
+ * application reads the last frame and finds the endpoint not yet held,
+ * between the refusal and out_held being set. The second offer takes the
+ * packet, and the refusal is counted once. */
+static uint8_t race_frames_read;
+
+static void ncm_read_in_refusal_window(usb_endpoint_t *ep) {
+    uint8_t out[PICO_USB_NCM_MTU];
+
+    (void) ep;
+    usb_endpoint_test_refusal_hook = NULL;          /* once */
+    while (usb_ncm_read_frame(&net, out, sizeof(out)) > 0) {
+        race_frames_read++;
+    }
+}
+
+TEST(test_ncm_reader_in_refusal_window_does_not_stall) {
+    uint8_t first[2][180];
+    uint8_t second[3][200];
+    uint8_t block_a[PICO_USB_NCM_NTB_OUT_SIZE];
+    uint8_t block_b[PICO_USB_NCM_NTB_OUT_SIZE];
+    uint8_t out[PICO_USB_NCM_MTU];
+    ntb_frame_t frames_a[2];
+    ntb_frame_t frames_b[3];
+    uint16_t len_a, len_b;
+    uint16_t sent = 0;
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+
+    for (uint8_t i = 0; i < 2; i++) {
+        make_frame(first[i], sizeof(first[i]), (uint8_t) (i + 71));
+        frames_a[i].data = first[i];
+        frames_a[i].len = (uint16_t) sizeof(first[i]);
+    }
+    for (uint8_t i = 0; i < 3; i++) {
+        make_frame(second[i], sizeof(second[i]), (uint8_t) (i + 81));
+        frames_b[i].data = second[i];
+        frames_b[i].len = (uint16_t) sizeof(second[i]);
+    }
+    len_a = ntb_build(block_a, frames_a, 2, NULL);
+    len_b = ntb_build(block_b, frames_b, 3, NULL);
+
+    /* The first block is left unread; the second block's first packet is
+     * refused, and the application reads in the window */
+    CHECK_EQ(ntb_send(NCM_BULK_EP, block_a, len_a), SIM_OK);
+    race_frames_read = 0;
+    net.rx_frames_refused = 0;
+    usb_endpoint_test_refusal_hook = ncm_read_in_refusal_window;
+    CHECK_EQ(sim_out_send(NCM_BULK_EP, block_b, 64), SIM_OK);
+    CHECK(usb_endpoint_test_refusal_hook == NULL);
+    CHECK_EQ(race_frames_read, 2);
+    CHECK_EQ(net.rx_frames_refused, 1);
+    CHECK(!usb_endpoint_out_is_held(net.out_ep));
+    sent = 64;
+
+    /* The rest of the second block goes straight through */
+    while (sent < len_b) {
+        uint16_t chunk = (uint16_t) (len_b - sent);
+
+        if (chunk > 64) {
+            chunk = 64;
+        }
+        CHECK_EQ(sim_out_send(NCM_BULK_EP, block_b + sent, chunk), SIM_OK);
+        sent = (uint16_t) (sent + chunk);
+    }
+    if ((len_b % 64) == 0) {
+        CHECK_EQ(sim_out_send(NCM_BULK_EP, block_b, 0), SIM_OK);
+    }
+
+    for (uint8_t i = 0; i < 3; i++) {
+        CHECK(usb_ncm_frame_available(&net));
+        CHECK_EQ(usb_ncm_read_frame(&net, out, sizeof(out)), sizeof(second[i]));
+        CHECK_EQ(memcmp(out, second[i], sizeof(second[i])), 0);
+    }
+    usb_endpoint_test_refusal_hook = NULL;
+}
+
 /* Receive flow control: with nowhere to put a frame the packet is held and
  * the host NAKed, and the transfer resumes from the same packet with
  * nothing lost */
@@ -3574,7 +3709,7 @@ TEST(test_ncm_receive_flow_control) {
 
     CHECK(sent < len_b);                        /* the host really was stopped */
     CHECK_EQ(accepted, 2);                      /* one packet per hardware buffer */
-    CHECK(net.rx_frames_refused > 0);
+    CHECK_EQ(net.rx_frames_refused, 1);         /* offered twice, counted once */
 
     /* The first block's frames are still there and still right */
     CHECK_EQ(usb_ncm_read_frame(&net, out, sizeof(out)), sizeof(first[0]));
@@ -8124,6 +8259,7 @@ int main(void) {
     run_test_setup_interrupting_a_transfer();
     run_test_cdc_zero_length_packet_ends_transfer();
     run_test_cdc_held_packet_released_by_empty_read();
+    run_test_cdc_reader_in_refusal_window_does_not_stall();
     run_test_disconnect_while_configured();
     run_test_ring_buffer_odd_size();
     run_test_disconnect_from_other_core();
@@ -8194,6 +8330,7 @@ int main(void) {
     run_test_ncm_receive_single_frame();
     run_test_ncm_receive_aggregated_frames();
     run_test_ncm_receive_callback();
+    run_test_ncm_reader_in_refusal_window_does_not_stall();
     run_test_ncm_receive_flow_control();
     run_test_ncm_receive_chained_pointer_tables();
     run_test_ncm_receive_rejects_malformed_header();

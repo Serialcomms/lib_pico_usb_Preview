@@ -36,7 +36,10 @@ typedef struct {
     /* OUT endpoints: a packet has arrived (len may be 0). Return true to
      * release the buffer back to the hardware, or false to keep the packet
      * pending - the host is NAKed until usb_endpoint_out_resume() is called,
-     * when the same packet is offered again. */
+     * when the same packet is offered again. A refused packet is also
+     * offered a second time at once, after usb_endpoint_out_is_held()
+     * becomes true, in case a reader on the other core made room meanwhile:
+     * a refusal must leave the owner able to take the same packet again. */
     bool (*out_packet)(usb_endpoint_t *ep, void *context, const uint8_t *data, uint16_t len);
 
     /* Optional: the host halted (true) or cleared the halt on (false) this

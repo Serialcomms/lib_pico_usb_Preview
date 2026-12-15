@@ -558,6 +558,48 @@ static void out_resync_buffers(usb_endpoint_t *ep) {
     }
 }
 
+#if defined(PICO_USB_HOST_TEST)
+/* Runs between a refusal and out_held being set. The host tests use it to
+ * model the reader on the other core making room in that window. */
+void (*usb_endpoint_test_refusal_hook)(usb_endpoint_t *ep);
+
+static void after_refusal(usb_endpoint_t *ep) {
+    if (usb_endpoint_test_refusal_hook != NULL) {
+        usb_endpoint_test_refusal_hook(ep);
+    }
+}
+#else
+static inline void after_refusal(usb_endpoint_t *ep) {
+    (void) ep;
+}
+#endif
+
+/* A refused packet is held, and offered once more after out_held is
+ * visible. The reader may run on the other core: it makes room, then
+ * checks out_held to resume the endpoint. Without the second offer, a
+ * reader that made room after the refusal but checked out_held before it
+ * was set would leave the endpoint held with nothing to read, and an
+ * application that reads only when data is available would never read
+ * again. With it, either the second offer finds the room or the reader
+ * sees out_held. A refusal must therefore leave the owner able to take the
+ * same packet again. */
+static bool offer_packet(usb_endpoint_t *ep, const uint8_t *packet, uint16_t len) {
+    if (ep->handler.out_packet(ep, ep->context, packet, len)) {
+        return true;
+    }
+
+    after_refusal(ep);
+    ep->out_held = true;
+    usb_memory_barrier();
+
+    if (!ep->handler.out_packet(ep, ep->context, packet, len)) {
+        return false;
+    }
+
+    ep->out_held = false;
+    return true;
+}
+
 /* Deliver each received packet to the owner in order, copied out of the
  * DPRAM first so that owners may use memcpy() on it. A packet the owner
  * refuses stays in its buffer, the controller NAKs further packets for
@@ -573,8 +615,7 @@ static void out_deliver_packets(usb_endpoint_t *ep) {
 
         usb_dpram_read(packet, dpram_for(ep, buffer), len);
 
-        if (!ep->handler.out_packet(ep, ep->context, packet, len)) {
-            ep->out_held = true;
+        if (!offer_packet(ep, packet, len)) {
             return;
         }
 

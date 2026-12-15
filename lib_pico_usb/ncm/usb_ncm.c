@@ -872,14 +872,17 @@ static bool rx_block_is_complete(const usb_ncm_t *ncm, uint16_t len) {
 }
 
 static bool rx_out_packet(usb_endpoint_t *ep, void *context, const uint8_t *data, uint16_t len) {
-    (void) ep;
     usb_ncm_t *ncm = context;
 
     /* Frames from the last block are still waiting to be read, and they
      * live in this buffer. Holding the packet NAKs the host until the
-     * application has made room, so nothing is lost. */
+     * application has made room, so nothing is lost. The endpoint offers a
+     * refused packet twice in a row, the second time already held: count
+     * the refusal once. */
     if (rx_has_pending_datagrams(ncm)) {
-        ncm->rx_frames_refused++;
+        if (!usb_endpoint_out_is_held(ep)) {
+            ncm->rx_frames_refused++;
+        }
         return false;
     }
 
@@ -1590,6 +1593,10 @@ bool usb_ncm_frame_available(const usb_ncm_t *ncm) {
  * after the previous read looked. */
 static void rx_resume_if_held(usb_ncm_t *ncm) {
     usb_endpoint_t *ep = ncm->out_ep;            /* read once: the interrupt may clear it */
+
+    /* The room just made must be visible before out_held is read: the
+     * interrupt's second offer relies on the same order from its side */
+    usb_endpoint_memory_barrier();
 
     if (ep != NULL && !rx_has_pending_datagrams(ncm) && usb_endpoint_out_is_held(ep)) {
         usb_endpoint_out_resume(ep);
