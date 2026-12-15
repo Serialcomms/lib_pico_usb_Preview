@@ -1180,6 +1180,39 @@ TEST(test_cdc_reader_in_refusal_window_does_not_stall) {
     usb_endpoint_test_refusal_hook = NULL;
 }
 
+/* usb_device_enable_sof_callback() is carried out by the interrupt, and
+ * usb_device_get_frame_number() returns the number the SOF interrupt saved
+ * while that interrupt is on, rather than reading SOF_RD, which would
+ * clear it */
+TEST(test_sof_callback_and_frame_number) {
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    usb_device_enable_sof_callback(true);
+    CHECK(usb_hw->inte & USB_INTS_DEV_SOF_BITS);
+
+    sim_sof();
+    sim_run_interrupts();
+    sim_sof();
+    sim_run_interrupts();
+    CHECK_EQ(usb_device_get_frame_number(), usb_hw->sof_rd & USB_SOF_RD_BITS);
+
+    /* SOF_RD moves on without an interrupt having run: the saved number is
+     * what is returned */
+    *(volatile uint32_t *) &usb_hw->sof_rd = (usb_hw->sof_rd + 5) & USB_SOF_RD_BITS;
+    CHECK_EQ(usb_device_get_frame_number(), (usb_hw->sof_rd - 5) & USB_SOF_RD_BITS);
+
+    /* Off again (no E15 bulk IN in this build's configuration needs it):
+     * the register is read directly */
+    usb_device_enable_sof_callback(false);
+    if (usb_device.bulk_in_open_count == 0) {
+        CHECK(!(usb_hw->inte & USB_INTS_DEV_SOF_BITS));
+        CHECK_EQ(usb_device_get_frame_number(), usb_hw->sof_rd & USB_SOF_RD_BITS);
+    } else {
+        CHECK(usb_hw->inte & USB_INTS_DEV_SOF_BITS);
+    }
+}
+
 TEST(test_disconnect_while_configured) {
     uint8_t packet[64];
     uint16_t len;
@@ -8260,6 +8293,7 @@ int main(void) {
     run_test_cdc_zero_length_packet_ends_transfer();
     run_test_cdc_held_packet_released_by_empty_read();
     run_test_cdc_reader_in_refusal_window_does_not_stall();
+    run_test_sof_callback_and_frame_number();
     run_test_disconnect_while_configured();
     run_test_ring_buffer_odd_size();
     run_test_disconnect_from_other_core();

@@ -150,6 +150,7 @@ void usb_device_reboot(bool to_bootsel);
 bool usb_device_is_configured(void);
 bool usb_device_is_suspended(void);
 uint8_t usb_device_get_address(void);
+/* The frame number of the last SOF (11 bits) */
 uint16_t usb_device_get_frame_number(void);
 
 /* True once the host has enabled remote wakeup with SET_FEATURE */
@@ -164,7 +165,8 @@ bool usb_device_remote_wakeup_enabled(void);
  * either core. */
 bool usb_device_remote_wakeup(void);
 
-/* Enable or disable the start-of-frame callback (1 kHz) */
+/* Enable or disable the start-of-frame callback (1 kHz). Safe from either
+ * core, before or after usb_device_init(): the USB interrupt applies it. */
 void usb_device_enable_sof_callback(bool enable);
 
 /* The core (0 or 1) that services the USB interrupt */

@@ -145,6 +145,8 @@ typedef struct {
     volatile bool disconnect_requested; /* usb_device_disconnect() from the other core */
     bool initialised;                   /* usb_device_init() has run: the interrupt is live */
     volatile bool wakeup_requested;     /* usb_device_remote_wakeup(): done by the interrupt */
+    volatile bool sof_update_requested; /* usb_device_enable_sof_callback(): done by the interrupt */
+    volatile uint16_t frame_number;     /* from the last SOF interrupt */
     uint32_t suspended_at_us;           /* usb_time_us() when the bus suspended */
     usb_reboot_request_t pending_reboot; /* carried out after the next status stage */
 

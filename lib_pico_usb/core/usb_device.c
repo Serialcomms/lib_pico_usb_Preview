@@ -208,6 +208,24 @@ static void handle_resume(void) {
  * resume signalling it started itself is not documented, and without it
  * the classes would stay suspended for good. If one does arrive,
  * handle_resume() finds nothing left to do. */
+/* The SOF interrupt is wanted for the SOF callback and, on the RP2040, for
+ * the E15 workaround while a bulk IN endpoint is open */
+static void apply_sof_interrupt(void) {
+    usb_hw_enable_sof_interrupt(usb_device.sof_callback_enabled || usb_device.bulk_in_open_count > 0);
+}
+
+/* usb_device_enable_sof_callback() from either core. Done here, so that
+ * INTE and bulk_in_open_count, which the endpoint code changes in this
+ * interrupt, are only ever read and written by it. */
+static void handle_sof_update_request(void) {
+    if (!usb_device.sof_update_requested) {
+        return;
+    }
+
+    usb_device.sof_update_requested = false;
+    apply_sof_interrupt();
+}
+
 static void handle_wakeup_request(void) {
     if (!usb_device.wakeup_requested) {
         return;
@@ -316,6 +334,8 @@ static void handle_errors(uint32_t ints) {
 static void handle_sof(void) {
     uint16_t frame = (uint16_t) (usb_hw->sof_rd & USB_SOF_RD_BITS);
 
+    usb_device.frame_number = frame;        /* for usb_device_get_frame_number() */
+
     /* Reading SOF_RD acknowledges the interrupt */
     usb_endpoint_handle_sof();
 
@@ -420,6 +440,7 @@ void usb_device_irq_handler(void) {
 
     handle_disconnect_request();
     handle_wakeup_request();
+    handle_sof_update_request();
     usb_endpoint_run_requests();
 
     /* Code on the other core may be sleeping in __wfe() waiting for what
@@ -447,6 +468,7 @@ void usb_device_init(const usb_device_config_t *config) {
     usb_hw_init();
     usb_endpoint_reset_all();
     usb_control_reset();
+    apply_sof_interrupt();
     usb_device.initialised = true;
 
     if (!config->defer_connect) {
@@ -519,7 +541,15 @@ uint8_t usb_device_get_address(void) {
     return usb_device.address;
 }
 
+/* Reading SOF_RD clears the SOF interrupt. While that interrupt is on,
+ * reading it here could take an SOF from handle_sof(), losing an SOF
+ * callback and the E15 release of held bulk IN packets for that frame, so
+ * the number the interrupt saved is returned instead. */
 uint16_t usb_device_get_frame_number(void) {
+    if (usb_hw->inte & USB_INTS_DEV_SOF_BITS) {
+        return usb_device.frame_number;
+    }
+
     return (uint16_t) (usb_hw->sof_rd & USB_SOF_RD_BITS);
 }
 
@@ -552,10 +582,13 @@ bool usb_device_remote_wakeup(void) {
 void usb_device_enable_sof_callback(bool enable) {
     usb_device.sof_callback_enabled = enable;
 
-    /* The E15 workaround may need SOF interrupts anyway */
-    if (enable || usb_device.bulk_in_open_count == 0) {
-        usb_hw_enable_sof_interrupt(enable);
+    if (!usb_device.initialised) {
+        return;                             /* usb_device_init() applies it */
     }
+
+    usb_device.sof_update_requested = true;
+    usb_memory_barrier();
+    usb_hw_force_interrupt();
 }
 
 uint8_t usb_device_get_irq_core(void) {
