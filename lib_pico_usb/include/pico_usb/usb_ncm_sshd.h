@@ -46,7 +46,10 @@
  * usb_ncm_sshd_init()), so its fingerprint survives reboots and firmware
  * updates. Check the fingerprint the client shows on first connection
  * against usb_ncm_sshd_host_key_fingerprint(). Anyone with physical access
- * can read the key out of flash (BOOTSEL, picotool, SWD).
+ * can read the key out of flash (BOOTSEL, picotool, SWD), and the password's
+ * unsalted SHA-256 out of the firmware. The library writes no OTP and uses
+ * no secure boot; a production device needs them (RP2350 only). See
+ * docs/USING.md, section 13, "Security".
  *
  * SESSIONS. One connection at a time; another is refused while it lasts.
  * Login must succeed within PICO_USB_NCM_SSHD_LOGIN_GRACE_MS, with at most

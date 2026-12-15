@@ -172,6 +172,11 @@ cmake --build build
 ssh pico@rp2350.local
 ```
 
+The host key and the password's SHA-256 can be read from the board's
+flash, and the plaintext password stays in `build/CMakeCache.txt`
+([USING.md](USING.md#security-what-a-flash-read-reveals)). Fine on a desk;
+a production device needs secure boot and OTP.
+
 After login the banner gives the firmware version, the board's unique id
 and the SSH session's details; single keys show more:
 

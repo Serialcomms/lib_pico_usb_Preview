@@ -453,6 +453,9 @@ while (true) {
   Output still buffered can be read after the close. Call
   `usb_ncm_ssh_connect()` again to reconnect.
 * **Contexts.** Everything calls lwIP: main loop only, `connect` included.
+* **Secrets.** A password compiled into the application can be read from
+  flash; read it at run time, as `examples/ssh_client` does
+  ([Security](#security-what-a-flash-read-reveals)).
 * **Size.** On top of an lwIP application: 59 KB of flash on RP2040
   (55 KB on RP2350) and 56 KB of RAM, almost all packet buffers.
   `PICO_USB_NCM_SSH_RX_BUFFER_SIZE` (4096) sets the receive window.
@@ -508,7 +511,7 @@ while (true) {
 * **Fingerprint.** `usb_ncm_sshd_host_key_fingerprint()` gives it in
   OpenSSH's form (`SHA256:...`), to compare with what the client shows on
   first connection. Anyone with physical access can read the key from
-  flash.
+  flash: see [Security](#security-what-a-flash-read-reveals) below.
 * **Logins.** One connection at a time; another is refused while it lasts,
   so an unauthenticated client cannot end a session. Login within
   `PICO_USB_NCM_SSHD_LOGIN_GRACE_MS` (30 s), at most
@@ -543,6 +546,37 @@ SSH information ([EXAMPLES.md](EXAMPLES.md#8-ssh_server)). `ncm_http`
 builds with it too: `-DHTTP_CONSOLE=ssh -DSSH_PASSWORD=...` (`-DSSH_USER`,
 default `pico`). Only the password's SHA-256 goes into the firmware, and
 the stack is raised to 4 KB.
+
+### Security: what a flash read reveals
+
+Flash can be read by anyone with the board in hand: in BOOTSEL mode with
+`picotool save --all`, or over SWD with a debug probe. The library does
+not prevent this and never writes OTP; protecting a production device is
+left to its maker.
+
+| Stored | Where | A flash read gives |
+|---|---|---|
+| Server host key (ECDSA P-256 private key) | Its flash sector, unencrypted | The key: the reader can pose as that device to clients that trust its fingerprint. Created on the device, so one device's key only. Erasing the sector makes a new key; clients must then accept the new fingerprint. |
+| Server password | SHA-256 in the firmware image, unsalted | Material for offline guessing, fast for a short or common password. The same password gives the same hash on every device. |
+| Server password, plaintext | `CMakeCache.txt` in the build directory (`-DSSH_PASSWORD`) | Not on the device, but readable by anyone with access to the build machine or a copied build directory. |
+| Client password | Wherever the application keeps it (`examples/ssh_client` reads it from the console at run time and keeps none) | Whatever the application compiled in. |
+| Client's pinned server fingerprint | The firmware image | Nothing secret: the fingerprint is public. |
+
+What follows for a device in use:
+
+* **Passwords.** Use a long, unique password per device or per batch, and
+  treat a build directory as holding it in plaintext.
+* **Lost or exposed devices.** Treat the host key and password as known:
+  erase the key sector and rebuild with a new password, or retire the
+  device.
+* **RP2040.** No hardware protection of flash contents is available.
+* **RP2350.** Secure boot, disabling debug access and BOOTSEL readout, and
+  keys held in read-locked OTP can protect flash contents. All of these
+  write OTP, which is permanent, and they are outside the scope of this
+  library: see the RP2350 datasheet, "Security", and the Pico SDK
+  documentation on signed and encrypted binaries. Production builds that
+  carry the SSH server should use them.
+
 
 ## 14. Mass storage
 

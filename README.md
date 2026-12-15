@@ -24,7 +24,10 @@ against Windows 10, Ubuntu and macOS hosts. Sections below expand on tap.
   lets the device's own code create and read files on it.
 * Optional telnet console in place of a USB serial port
   (`pico_usb_ncm_telnet`), or an SSH console with password login
-  (`pico_usb_ncm_sshd`).
+  (`pico_usb_ncm_sshd`). Its host key and password hash can be read from
+  flash by anyone with the board in hand; the library writes no OTP, so
+  production devices need their own secure boot and OTP arrangements
+  ([USING.md](docs/USING.md#security-what-a-flash-read-reveals)).
 * Lock-free ring buffers, no `malloc` outside mbedTLS (the SSH client and
   server: its bignum arithmetic allocates).
 * Pico SDK 2.x (tested with 2.3.1) on `pico`, `pico_w`, `pico2`, `pico2_w`
