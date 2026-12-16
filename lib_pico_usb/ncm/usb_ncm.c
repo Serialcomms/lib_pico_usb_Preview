@@ -1242,6 +1242,10 @@ static bool handle_get_ntb_parameters(void) {
  * nothing is filtered until this request arrives, and after it the
  * host's own word decides. */
 static bool handle_set_ethernet_packet_filter(usb_ncm_t *ncm, const usb_setup_packet_t *setup) {
+    if (setup->wLength != 0) {
+        return false;               /* the filter is wValue; there is no data stage */
+    }
+
     ncm->packet_filter = setup->wValue;
     ncm->packet_filter_set = true;
     usb_control_ack();
@@ -1257,7 +1261,7 @@ static bool handle_set_ethernet_packet_filter(usb_ncm_t *ncm, const usb_setup_pa
  * so to a host that asks anyway, and bmNtbFormatsSupported has already told
  * it not to. */
 static bool handle_set_ntb_format(const usb_setup_packet_t *setup) {
-    if (setup->wValue != USB_NCM_NTB_FORMAT_16) {
+    if (setup->wValue != USB_NCM_NTB_FORMAT_16 || setup->wLength != 0) {
         return false;
     }
 

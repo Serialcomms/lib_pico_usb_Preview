@@ -194,8 +194,23 @@ static void receive_next_out_packet(void) {
     ep0_arm(false, len, take_data_toggle(), false);
 }
 
+/* The host runs the data stage the way its SETUP packet said, whatever the
+ * request was. A handler that answers the other way - data sent where the
+ * host is about to send, or the reverse - would arm the wrong endpoint and
+ * leave the host's packets unanswered until it gave up, so such a request
+ * is refused. With wLength zero there is no data stage and the direction
+ * bit means nothing (USB 2.0 section 9.3.1). */
+static bool data_stage_is(bool in) {
+    return control.setup.wLength == 0 || usb_setup_is_in(&control.setup) == in;
+}
+
 void usb_control_send(const void *data, uint16_t len) {
     uint16_t requested = control.setup.wLength;
+
+    if (!data_stage_is(true)) {
+        usb_control_stall();
+        return;
+    }
 
     control.reply_queued = true;
 
@@ -227,6 +242,11 @@ void usb_control_send(const void *data, uint16_t len) {
 }
 
 void usb_control_receive(usb_control_receive_callback_t callback, void *context) {
+    if (!data_stage_is(false)) {
+        usb_control_stall();
+        return;
+    }
+
     control.reply_queued = true;
     control.out_expected = control.setup.wLength;
     control.out_received = 0;
@@ -251,7 +271,13 @@ void usb_control_receive(usb_control_receive_callback_t callback, void *context)
     receive_next_out_packet();
 }
 
+/* For a request with no data stage: one that announces data is refused */
 void usb_control_ack(void) {
+    if (control.setup.wLength != 0) {
+        usb_control_stall();
+        return;
+    }
+
     control.reply_queued = true;
     start_status_in();
 }

@@ -87,6 +87,16 @@ A handler replies with exactly one of `usb_control_send()`,
 handler returning `false`, STALLs both directions of endpoint 0. The
 hardware clears the stall on the next SETUP.
 
+The data stage runs the way the SETUP packet said, so a reply that does not
+fit it is stalled instead of arming the wrong endpoint 0 buffer:
+`usb_control_send()` for a host-to-device request with a length,
+`usb_control_receive()` for a device-to-host one, `usb_control_ack()` for
+any request with a length. The standard requests with no data stage
+(CLEAR_FEATURE, SET_FEATURE, SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE)
+are refused with a non-zero `wLength` before they are acted on, as is any
+standard request that announces data from the host; NCM does the same for
+SET_ETHERNET_PACKET_FILTER and SET_NTB_FORMAT.
+
 `usb_control_send()` clamps the reply to `wLength`, splits it into 64 byte
 packets, and appends a zero-length packet when the reply is shorter than
 `wLength` and a multiple of 64 bytes.

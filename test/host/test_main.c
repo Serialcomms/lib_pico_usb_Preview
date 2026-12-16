@@ -8110,6 +8110,105 @@ TEST(test_msc_no_reconnect_after_resume) {
     CHECK_EQ(usb_msc_get_stats(&msc)->reconnects, 0);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Malformed control requests (found by lib_pico_ipv4's NCM fuzz target)     */
+/* ------------------------------------------------------------------------- */
+
+/* GET_STATUS answers with data, so the host must have asked for data. Sent
+ * as host-to-device with a length, the host is about to send instead; the
+ * reply used to be armed anyway and the host's packet went unanswered. */
+TEST(test_control_reply_against_the_data_stage_direction_stalls) {
+    uint8_t data[5] = { 0 };
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    CHECK_EQ(sim_control(0x00, USB_REQUEST_GET_STATUS, 0, 0, data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+
+    /* And the device still answers the next request */
+    CHECK_EQ(sim_set_configuration(1), SIM_OK);
+}
+
+/* One block in a single packet, so the bulk OUT toggle is left at DATA1;
+ * the frame is read, so the next block is not held back */
+static sim_result_t send_one_packet_block(uint8_t seed) {
+    uint8_t frame[20];
+    uint8_t read_back[PICO_USB_NCM_MTU];
+    uint8_t block[PICO_USB_NCM_NTB_OUT_SIZE];
+    ntb_frame_t frames[1] = { { .data = frame, .len = sizeof(frame) } };
+    uint16_t block_len;
+    sim_result_t result;
+
+    make_frame(frame, sizeof(frame), seed);
+    block_len = ntb_build(block, frames, 1, NULL);
+    CHECK(block_len < 64);
+
+    result = ntb_send(NCM_BULK_EP, block, block_len);
+    CHECK_EQ(usb_ncm_read_frame(&net, read_back, sizeof(read_back)), sizeof(frame));
+
+    return result;
+}
+
+/* CLEAR_FEATURE has no data stage. With a length it is refused before it
+ * is acted on: it used to reset the endpoint's data toggle and then stall,
+ * and the device discarded the host's next packet as a repeat. */
+TEST(test_clear_feature_with_a_data_length_changes_nothing) {
+    uint8_t data[1] = { 0 };
+    uint8_t reply[8];
+    uint16_t reply_len;
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+
+    CHECK_EQ(send_one_packet_block(1), SIM_OK);
+
+    CHECK_EQ(sim_control(0x02, USB_REQUEST_CLEAR_FEATURE, USB_FEATURE_ENDPOINT_HALT, NCM_BULK_EP,
+                         data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+    CHECK_EQ(send_one_packet_block(2), SIM_OK);
+
+    /* The same with the direction bit set */
+    CHECK_EQ(sim_control(0x82, USB_REQUEST_CLEAR_FEATURE, USB_FEATURE_ENDPOINT_HALT, NCM_BULK_EP,
+                         NULL, sizeof(reply), reply, sizeof(reply), &reply_len), SIM_STALL);
+    CHECK_EQ(send_one_packet_block(3), SIM_OK);
+
+    CHECK_EQ(usb_ncm_frames_received(&net), 3);
+}
+
+TEST(test_standard_requests_without_a_data_stage_refuse_a_length) {
+    uint8_t data[2] = { 0 };
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+
+    CHECK_EQ(sim_control(0x00, USB_REQUEST_SET_CONFIGURATION, 0, 0, data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+    CHECK(usb_device_is_configured());
+
+    CHECK_EQ(sim_control(0x01, USB_REQUEST_SET_INTERFACE, 0, NCM_DATA_INTERFACE, data, sizeof(data), NULL, 0, NULL),
+             SIM_STALL);
+    CHECK(usb_ncm_data_enabled(&net));
+
+    CHECK_EQ(sim_control(0x00, USB_REQUEST_SET_ADDRESS, 9, 0, data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+    CHECK_EQ(sim_device_address(), 7);
+}
+
+TEST(test_ncm_requests_without_a_data_stage_refuse_a_length) {
+    uint8_t data[2] = { 0 };
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+    CHECK_EQ(ncm_set_packet_filter(USB_NCM_PACKET_FILTER_DIRECTED), SIM_OK);
+
+    CHECK_EQ(sim_control(0x21, USB_NCM_REQUEST_SET_ETHERNET_PACKET_FILTER, USB_NCM_PACKET_FILTER_PROMISCUOUS,
+                         NCM_COMM_INTERFACE, data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+    CHECK_EQ(usb_ncm_packet_filter(&net), USB_NCM_PACKET_FILTER_DIRECTED);
+
+    CHECK_EQ(sim_control(0x21, USB_NCM_REQUEST_SET_NTB_FORMAT, USB_NCM_NTB_FORMAT_16, NCM_COMM_INTERFACE,
+                         data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -8296,6 +8395,10 @@ int main(void) {
     run_test_msc_flash_format_after_eject();
     run_test_msc_write_protect_switched_at_run_time();
     run_test_msc_flash_write_protect_writes_back_first();
+    run_test_control_reply_against_the_data_stage_direction_stalls();
+    run_test_clear_feature_with_a_data_length_changes_nothing();
+    run_test_standard_requests_without_a_data_stage_refuse_a_length();
+    run_test_ncm_requests_without_a_data_stage_refuse_a_length();
     run_test_msc_orderly_disconnect_lets_the_command_finish();
     run_test_msc_orderly_disconnect_refuses_new_commands();
     run_test_msc_orderly_disconnect_gives_up_on_an_unfinished_command();

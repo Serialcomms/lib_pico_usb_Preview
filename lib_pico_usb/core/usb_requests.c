@@ -318,7 +318,40 @@ static bool handle_endpoint_request(const usb_setup_packet_t *setup) {
 
 /* ------------------------------------------------------------------------- */
 
+/* The standard requests that change something have no data stage. One sent
+ * with a length, in either direction, is refused here, before a handler
+ * has acted on it: a CLEAR_FEATURE that reset an endpoint and was then
+ * stalled would leave the host's data toggle a step away from the
+ * device's. */
+static bool has_no_data_stage(uint8_t request) {
+    switch (request) {
+        case USB_REQUEST_CLEAR_FEATURE:
+        case USB_REQUEST_SET_FEATURE:
+        case USB_REQUEST_SET_ADDRESS:
+        case USB_REQUEST_SET_CONFIGURATION:
+        case USB_REQUEST_SET_INTERFACE:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
+/* Nor does any supported standard request carry data from the host
+ * (SET_DESCRIPTOR, the only one that does, is not supported) */
+static bool is_malformed(const usb_setup_packet_t *setup) {
+    if (setup->wLength == 0) {
+        return false;
+    }
+
+    return has_no_data_stage(setup->bRequest) || !usb_setup_is_in(setup);
+}
+
 bool usb_requests_handle_standard(const usb_setup_packet_t *setup) {
+    if (is_malformed(setup)) {
+        return false;
+    }
+
     switch (usb_setup_recipient(setup)) {
         case USB_REQUEST_RECIPIENT_DEVICE:
             return handle_device_request(setup);

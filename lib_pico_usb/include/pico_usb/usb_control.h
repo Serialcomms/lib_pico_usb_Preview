@@ -34,7 +34,14 @@ void usb_control_send(const void *data, uint16_t len);
  * PICO_USB_CONTROL_BUFFER_SIZE). The callback runs when it has arrived. */
 void usb_control_receive(usb_control_receive_callback_t callback, void *context);
 
-/* Accept a request with no data stage */
+/* Accept a request with no data stage.
+ *
+ * The data stage runs the way the host's SETUP packet said. A reply that
+ * does not fit it is turned into a STALL: usb_control_send() for a
+ * host-to-device request with a length, usb_control_receive() for a
+ * device-to-host one, usb_control_ack() for any request with a length. A
+ * handler for a request that changes something should therefore check
+ * wLength before it acts, or the change is made and the request refused. */
 void usb_control_ack(void);
 
 /* Scratch buffer of PICO_USB_CONTROL_BUFFER_SIZE bytes, free for building a
