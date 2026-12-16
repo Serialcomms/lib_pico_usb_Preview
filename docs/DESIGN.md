@@ -94,8 +94,11 @@ fit it is stalled instead of arming the wrong endpoint 0 buffer:
 any request with a length. The standard requests with no data stage
 (CLEAR_FEATURE, SET_FEATURE, SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE)
 are refused with a non-zero `wLength` before they are acted on, as is any
-standard request that announces data from the host; NCM does the same for
-SET_ETHERNET_PACKET_FILTER and SET_NTB_FORMAT.
+standard request that announces data from the host. The classes do the
+same for their own: NCM for SET_ETHERNET_PACKET_FILTER and SET_NTB_FORMAT,
+CDC for SET_CONTROL_LINE_STATE and SEND_BREAK, HID for SET_IDLE and
+SET_PROTOCOL, mass storage for its reset. HID GET_REPORT sent
+host-to-device with a length does not reach the application's callback.
 
 `usb_control_send()` clamps the reply to `wLength`, splits it into 64 byte
 packets, and appends a zero-length packet when the reply is shorter than

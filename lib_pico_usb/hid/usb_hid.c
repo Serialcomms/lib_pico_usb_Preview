@@ -225,6 +225,19 @@ static bool handle_standard_request(usb_hid_t *hid, const usb_setup_packet_t *se
     return false;
 }
 
+/* A request that is all in wValue, sent with a data length, is refused
+ * before anything changes: usb_control_ack() would stall it, but only
+ * after the value was stored and the application told. */
+static bool has_no_data_stage(const usb_setup_packet_t *setup) {
+    return setup->wLength == 0;
+}
+
+/* The host is about to send data, not read it: the reply would be stalled,
+ * so the application is not asked for a report nobody will receive */
+static bool host_sends_data(const usb_setup_packet_t *setup) {
+    return setup->wLength != 0 && !usb_setup_is_in(setup);
+}
+
 static bool handle_get_report(usb_hid_t *hid, const usb_setup_packet_t *setup) {
     uint8_t report_type = (uint8_t) (setup->wValue >> 8);
     uint8_t report_id = (uint8_t) setup->wValue;
@@ -233,7 +246,7 @@ static bool handle_get_report(usb_hid_t *hid, const usb_setup_packet_t *setup) {
     uint16_t len;
     uint16_t offset = 0;
 
-    if (hid->callbacks.get_report == NULL) {
+    if (hid->callbacks.get_report == NULL || host_sends_data(setup)) {
         return false;
     }
 
@@ -296,6 +309,10 @@ static bool handle_get_idle(usb_hid_t *hid) {
 /* The idle rate is stored for usb_hid_get_idle_ms(); periodic re-sending
  * of unchanged reports is left to the application */
 static bool handle_set_idle(usb_hid_t *hid, const usb_setup_packet_t *setup) {
+    if (!has_no_data_stage(setup)) {
+        return false;
+    }
+
     hid->idle_rate = (uint8_t) (setup->wValue >> 8);
     usb_control_ack();
     return true;
@@ -307,7 +324,7 @@ static bool handle_get_protocol(usb_hid_t *hid) {
 }
 
 static bool handle_set_protocol(usb_hid_t *hid, const usb_setup_packet_t *setup) {
-    if (setup->wValue > USB_HID_PROTOCOL_MODE_REPORT) {
+    if (setup->wValue > USB_HID_PROTOCOL_MODE_REPORT || !has_no_data_stage(setup)) {
         return false;
     }
 

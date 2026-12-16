@@ -119,6 +119,7 @@ static struct {
     int break_calls;
     uint16_t break_ms;
     int rx_calls;
+    int hid_get_report_calls;
     int hid_set_report_calls;
     uint8_t hid_set_report[64];
     uint16_t hid_set_report_len;
@@ -159,6 +160,7 @@ static void on_rx(usb_cdc_t *cdc) {
 }
 
 static uint16_t on_hid_get_report(usb_hid_t *hid, uint8_t report_id, uint8_t type, uint8_t *buf, uint16_t max_len) {
+    events.hid_get_report_calls++;
     buf[0] = 0x11;
     buf[1] = 0x22;
     buf[2] = 0x33;
@@ -8209,6 +8211,66 @@ TEST(test_ncm_requests_without_a_data_stage_refuse_a_length) {
                          data, sizeof(data), NULL, 0, NULL), SIM_STALL);
 }
 
+/* The CDC requests that are all in wValue used to tell the application
+ * first and stall afterwards: a DTR drop the host saw fail still closed
+ * the port, and at 1200 baud armed the reboot to BOOTSEL. */
+TEST(test_cdc_requests_without_a_data_stage_refuse_a_length) {
+    uint8_t data[2] = { 0 };
+
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK_EQ(sim_control(0x21, USB_CDC_REQUEST_SET_CONTROL_LINE_STATE, 3, CDC_COMM_INTERFACE, NULL, 0, NULL, 0, NULL),
+             SIM_OK);
+    CHECK_EQ(events.line_state_calls, 1);
+
+    CHECK_EQ(sim_control(0x21, USB_CDC_REQUEST_SET_CONTROL_LINE_STATE, 0, CDC_COMM_INTERFACE,
+                         data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+    CHECK_EQ(events.line_state_calls, 1);
+    CHECK(usb_cdc_get_dtr(&serial));
+    CHECK(usb_cdc_get_rts(&serial));
+
+    CHECK_EQ(sim_control(0x21, USB_CDC_REQUEST_SEND_BREAK, 100, CDC_COMM_INTERFACE, data, sizeof(data), NULL, 0, NULL),
+             SIM_STALL);
+    CHECK_EQ(events.break_calls, 0);
+
+    /* The same with the direction bit set */
+    CHECK_EQ(sim_control(0xA1, USB_CDC_REQUEST_SET_CONTROL_LINE_STATE, 0, CDC_COMM_INTERFACE,
+                         NULL, 2, reply, sizeof(reply), &reply_len), SIM_STALL);
+    CHECK(usb_cdc_get_dtr(&serial));
+    CHECK_EQ(sim_control(0xA1, USB_CDC_REQUEST_SEND_BREAK, 100, CDC_COMM_INTERFACE,
+                         NULL, 2, reply, sizeof(reply), &reply_len), SIM_STALL);
+    CHECK_EQ(events.break_calls, 0);
+}
+
+TEST(test_hid_requests_without_a_data_stage_refuse_a_length) {
+    uint8_t data[2] = { 0 };
+
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+    CHECK_EQ(sim_control(0x21, USB_HID_REQUEST_SET_IDLE, 0x0A00, HID_INTERFACE, NULL, 0, NULL, 0, NULL), SIM_OK);
+
+    CHECK_EQ(sim_control(0x21, USB_HID_REQUEST_SET_IDLE, 0x1400, HID_INTERFACE, data, sizeof(data), NULL, 0, NULL),
+             SIM_STALL);
+    CHECK_EQ(usb_hid_get_idle_ms(&joystick), 40);
+
+    CHECK_EQ(sim_control(0xA1, USB_HID_REQUEST_SET_IDLE, 0x1400, HID_INTERFACE, NULL, 2, reply, sizeof(reply),
+                         &reply_len), SIM_STALL);
+    CHECK_EQ(usb_hid_get_idle_ms(&joystick), 40);
+}
+
+/* GET_REPORT sent as host-to-device with a length cannot be answered, so
+ * the application is not asked for the report */
+TEST(test_hid_get_report_against_the_data_stage_direction_asks_nothing) {
+    uint8_t data[3] = { 0 };
+
+    bring_up_device();
+    CHECK_EQ(enumerate(), SIM_OK);
+
+    CHECK_EQ(sim_control(0x21, USB_HID_REQUEST_GET_REPORT, (USB_HID_REPORT_TYPE_INPUT << 8), HID_INTERFACE,
+                         data, sizeof(data), NULL, 0, NULL), SIM_STALL);
+    CHECK_EQ(events.hid_get_report_calls, 0);
+}
+
 int main(void) {
     run_test_device_descriptor();
     run_test_set_address_applies_after_status();
@@ -8399,6 +8461,9 @@ int main(void) {
     run_test_clear_feature_with_a_data_length_changes_nothing();
     run_test_standard_requests_without_a_data_stage_refuse_a_length();
     run_test_ncm_requests_without_a_data_stage_refuse_a_length();
+    run_test_cdc_requests_without_a_data_stage_refuse_a_length();
+    run_test_hid_requests_without_a_data_stage_refuse_a_length();
+    run_test_hid_get_report_against_the_data_stage_direction_asks_nothing();
     run_test_msc_orderly_disconnect_lets_the_command_finish();
     run_test_msc_orderly_disconnect_refuses_new_commands();
     run_test_msc_orderly_disconnect_gives_up_on_an_unfinished_command();

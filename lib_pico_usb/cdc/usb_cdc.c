@@ -343,10 +343,21 @@ static void report_online_state(usb_cdc_t *cdc) {
     }
 }
 
+/* The request is all in wValue. Sent with a data length it is refused
+ * before anything changes: usb_control_ack() would stall it, but only
+ * after the application had been told of a change the host sees fail. */
+static bool has_no_data_stage(const usb_setup_packet_t *setup) {
+    return setup->wLength == 0;
+}
+
 static bool handle_set_control_line_state(usb_cdc_t *cdc, const usb_setup_packet_t *setup) {
     uint8_t previous = cdc->line_state;
     bool dtr_changed;
     bool dtr_dropped;
+
+    if (!has_no_data_stage(setup)) {
+        return false;
+    }
 
     cdc->line_state = (uint8_t) (setup->wValue & (USB_CDC_CONTROL_LINE_DTR | USB_CDC_CONTROL_LINE_RTS));
     usb_control_ack();
@@ -373,6 +384,10 @@ static bool handle_set_control_line_state(usb_cdc_t *cdc, const usb_setup_packet
 }
 
 static bool handle_send_break(usb_cdc_t *cdc, const usb_setup_packet_t *setup) {
+    if (!has_no_data_stage(setup)) {
+        return false;
+    }
+
     usb_control_ack();
 
     if (cdc->callbacks.break_received != NULL) {
