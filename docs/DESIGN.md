@@ -278,6 +278,11 @@ An application that would rather be pushed to than poll sets the
 `frame_received` callback instead, and the block is released as soon as the
 interrupt has handed every frame over.
 
+Between the two is `frames_available`: the frames stay queued, and the
+interrupt reports once per block that there is something to read. A reader
+in an async context marks its worker pending from it and needs no polling
+loop; `lib_pico_ipv4` is driven this way.
+
 Everything in a received block is host-supplied and is treated as hostile.
 Before any datagram is handed up, the driver checks the NTH signature and
 header length, that `wBlockLength` is not longer than the bytes that

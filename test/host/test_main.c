@@ -2016,6 +2016,7 @@ static struct {
     int filter_calls;
     uint16_t filter;
     int tx_space_calls;
+    int frames_available_calls;
 } ncm_events;
 
 static void on_ncm_frame(usb_ncm_t *ncm, const uint8_t *data, uint16_t len) {
@@ -2049,7 +2050,14 @@ static void on_ncm_tx_space(usb_ncm_t *ncm) {
     ncm_events.tx_space_calls++;
 }
 
+static void on_ncm_frames_available(usb_ncm_t *ncm) {
+    (void) ncm;
+
+    ncm_events.frames_available_calls++;
+}
+
 static const usb_ncm_callbacks_t ncm_polled_callbacks = {
+    .frames_available = on_ncm_frames_available,
     .data_interface_enabled = on_ncm_data_enabled,
     .packet_filter_changed = on_ncm_filter,
     .tx_space_available = on_ncm_tx_space,
@@ -3403,6 +3411,8 @@ TEST(test_ncm_receive_single_frame) {
     block_len = ntb_build(block, frames, 1, NULL);
     CHECK_EQ(ntb_send(NCM_BULK_EP, block, block_len), SIM_OK);
 
+    /* Reported once for the block, with the frame still queued */
+    CHECK_EQ(ncm_events.frames_available_calls, 1);
     CHECK(usb_ncm_frame_available(&net));
     CHECK_EQ(usb_ncm_peek_frame_length(&net), sizeof(frame));
     CHECK_EQ(usb_ncm_read_frame(&net, out, sizeof(out)), sizeof(frame));

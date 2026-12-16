@@ -851,6 +851,10 @@ static void rx_complete_block(usb_ncm_t *ncm, uint16_t packet_len) {
     }
 
     rx_publish_datagrams(ncm, datagrams, count);
+
+    if (count > 0 && ncm->callbacks.frames_available != NULL) {
+        ncm->callbacks.frames_available(ncm);
+    }
 }
 
 /* Throw away the rest of a transfer this device cannot use, up to and

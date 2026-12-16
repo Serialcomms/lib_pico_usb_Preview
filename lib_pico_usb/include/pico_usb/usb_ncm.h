@@ -24,7 +24,9 @@
  *   }
  *
  * Frames may instead be taken in the interrupt through frame_received; a
- * frame taken there is not queued for usb_ncm_read_frame().
+ * frame taken there is not queued for usb_ncm_read_frame(). frames_available
+ * is the event-driven form of polling: the interrupt reports that frames are
+ * queued, and a worker elsewhere reads them.
  *
  * Functions work from thread code on either core; callbacks run in the USB
  * interrupt and must not block. The queues are single-producer,
@@ -67,6 +69,11 @@ typedef struct {
     /* A frame arrived; it is not queued for usb_ncm_read_frame(). data is
      * valid only during the call. NULL to poll instead. */
     void (*frame_received)(usb_ncm_t *ncm, const uint8_t *data, uint16_t len);
+
+    /* Frames from one NTB are now queued for usb_ncm_read_frame(); called
+     * once per block. For waking a reader without polling, for example with
+     * async_context_set_work_pending(). Unused with frame_received set. */
+    void (*frames_available)(usb_ncm_t *ncm);
 
     /* Room has appeared in the transmit queue after usb_ncm_write_frame()
      * refused a frame */
