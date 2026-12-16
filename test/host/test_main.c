@@ -8382,6 +8382,26 @@ TEST(test_ncm_requests_without_a_data_stage_refuse_a_length) {
 /* The CDC requests that are all in wValue used to tell the application
  * first and stall afterwards: a DTR drop the host saw fail still closed
  * the port, and at 1200 baud armed the reboot to BOOTSEL. */
+/* The high byte of wIndex is reserved in an interface request. With it set
+ * NCM declined SET_INTERFACE and the core acknowledged it as a setting the
+ * interface does not have: the host took the data interface for closed and
+ * its toggles for reset, and the device had changed nothing. */
+TEST(test_interface_request_with_reserved_index_bits_is_refused) {
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+
+    CHECK_EQ(sim_control(0x01, USB_REQUEST_SET_INTERFACE, 0, 0x0B00 | NCM_DATA_INTERFACE, NULL, 0, NULL, 0, NULL),
+             SIM_STALL);
+    CHECK(usb_ncm_data_enabled(&net));
+
+    CHECK_EQ(sim_control(0x81, USB_REQUEST_GET_INTERFACE, 0, 0x0B00 | NCM_DATA_INTERFACE, NULL, 1, reply,
+                         sizeof(reply), &reply_len), SIM_STALL);
+    CHECK_EQ(sim_control(0x81, USB_REQUEST_GET_INTERFACE, 0, NCM_DATA_INTERFACE, NULL, 1, reply,
+                         sizeof(reply), &reply_len), SIM_OK);
+    CHECK_EQ(reply[0], 1);
+}
+
 TEST(test_cdc_requests_without_a_data_stage_refuse_a_length) {
     uint8_t data[2] = { 0 };
 
@@ -8632,6 +8652,7 @@ int main(void) {
     run_test_clear_feature_with_a_data_length_changes_nothing();
     run_test_standard_requests_without_a_data_stage_refuse_a_length();
     run_test_ncm_requests_without_a_data_stage_refuse_a_length();
+    run_test_interface_request_with_reserved_index_bits_is_refused();
     run_test_cdc_requests_without_a_data_stage_refuse_a_length();
     run_test_hid_requests_without_a_data_stage_refuse_a_length();
     run_test_hid_get_report_against_the_data_stage_direction_asks_nothing();

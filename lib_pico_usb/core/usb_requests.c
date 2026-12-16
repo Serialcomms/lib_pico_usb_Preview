@@ -235,11 +235,20 @@ static bool handle_device_request(const usb_setup_packet_t *setup) {
 /* Interface requests                                                        */
 /* ------------------------------------------------------------------------- */
 
+/* The interface number is the low byte of wIndex and the high byte is
+ * reserved (USB 2.0 section 9.3.4). The class drivers compare the whole
+ * word, so a request with the high byte set was declined by its class and
+ * then answered here as if the interface had only setting 0: SET_INTERFACE
+ * was acknowledged with nothing changed. */
+static bool names_an_interface(const usb_setup_packet_t *setup) {
+    return setup->wIndex <= 0xFF;
+}
+
 static bool handle_interface_request(const usb_setup_packet_t *setup) {
     uint8_t interface = (uint8_t) setup->wIndex;
     usb_class_instance_t *owner = class_for_interface(interface);
 
-    if (owner == NULL || usb_device.state != USB_DEVICE_STATE_CONFIGURED) {
+    if (owner == NULL || !names_an_interface(setup) || usb_device.state != USB_DEVICE_STATE_CONFIGURED) {
         return false;
     }
 
