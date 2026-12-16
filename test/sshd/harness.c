@@ -277,6 +277,18 @@ static void console_echo(void) {
                 line_len = 0;
                 continue;
             }
+            /* Logout with more output queued than the 2 KB output buffer
+             * holds: the session end must wait for room, not be dropped */
+            if (strcmp(line, "BIGLOGOUT") == 0) {
+                console_print("\r\n");
+                for (int i = 0; i < 30; i++) {
+                    console_print("big logout output line, 100 bytes long, padded out to that length..........\r\n");
+                }
+                console_print("bye\r\n");
+                usb_ncm_sshd_logout();
+                line_len = 0;
+                continue;
+            }
             if (strcmp(line, "FLOOD") == 0) {
                 console_print("\r\n");
                 flood_next = 0;

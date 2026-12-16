@@ -564,6 +564,10 @@ uint32_t usb_cdc_available(const usb_cdc_t *cdc) {
 static void rx_resume_if_held(usb_cdc_t *cdc) {
     usb_endpoint_t *ep = cdc->out_ep;       /* read once: the interrupt may clear it */
 
+    /* The room just made must be visible before out_held is read: the
+     * interrupt's second offer relies on the same order from its side */
+    usb_endpoint_memory_barrier();
+
     if (ep != NULL && usb_endpoint_out_is_held(ep)
         && usb_ring_buffer_free(&cdc->rx) >= CDC_BULK_PACKET_SIZE) {
         usb_endpoint_out_resume(ep);

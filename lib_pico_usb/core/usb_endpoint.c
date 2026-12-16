@@ -308,24 +308,39 @@ usb_endpoint_t *usb_endpoint_open(uint8_t address, uint8_t transfer_type, uint16
     return ep;
 }
 
-/* Stop any transfer the controller may still be running on this endpoint.
- * RP2040-E2: the ABORT register only works on B2 silicon and later. */
-static void buffers_abort(usb_endpoint_t *ep) {
+/* RP2040-E2: the ABORT register only works on B2 silicon and later */
+static bool abort_usable(void) {
+#if defined(PICO_RP2040) && PICO_RP2040
+    return rp2040_chip_version() >= 2;
+#else
+    return true;
+#endif
+}
+
+/* Stop any transfer the controller may still be running on this endpoint
+ * and set both buffer control words to buffer_state. They are written
+ * while ABORT still holds the endpoint, as ep0_abort() does: released
+ * first, a buffer still marked AVAILABLE could take one more packet,
+ * which would be ACKed to the host and then dropped. */
+static void buffers_abort(usb_endpoint_t *ep, uint16_t buffer_state) {
     uint8_t number = usb_endpoint_number(ep->address);
     uint32_t mask = 1u << (number * 2 + (usb_endpoint_is_in(ep->address) ? 0 : 1));
+    bool abort_available = abort_usable();
 
-#if defined(PICO_RP2040) && PICO_RP2040
-    if (rp2040_chip_version() < 2) {
-        return;
+    if (abort_available) {
+        usb_hw_set->abort = mask;
+        while ((usb_hw->abort_done & mask) == 0) {
+            /* a few bus cycles at most */
+        }
     }
-#endif
 
-    usb_hw_set->abort = mask;
-    while ((usb_hw->abort_done & mask) == 0) {
-        /* a few bus cycles at most */
+    ep->buffer_control[0] = buffer_state;
+    ep->buffer_control[1] = buffer_state;
+
+    if (abort_available) {
+        usb_hw_clear->abort_done = mask;
+        usb_hw_clear->abort = mask;
     }
-    usb_hw_clear->abort_done = mask;
-    usb_hw_clear->abort = mask;
 }
 
 void usb_endpoint_close(usb_endpoint_t *ep) {
@@ -333,10 +348,8 @@ void usb_endpoint_close(usb_endpoint_t *ep) {
         return;
     }
 
-    buffers_abort(ep);
+    buffers_abort(ep, 0);
     *ep->endpoint_control = 0;
-    ep->buffer_control[0] = 0;
-    ep->buffer_control[1] = 0;
     ep->open = false;
 
     e15_track_bulk_in_open(ep, false);
@@ -558,6 +571,48 @@ static void out_resync_buffers(usb_endpoint_t *ep) {
     }
 }
 
+#if defined(PICO_USB_HOST_TEST)
+/* Runs between a refusal and out_held being set. The host tests use it to
+ * model the reader on the other core making room in that window. */
+void (*usb_endpoint_test_refusal_hook)(usb_endpoint_t *ep);
+
+static void after_refusal(usb_endpoint_t *ep) {
+    if (usb_endpoint_test_refusal_hook != NULL) {
+        usb_endpoint_test_refusal_hook(ep);
+    }
+}
+#else
+static inline void after_refusal(usb_endpoint_t *ep) {
+    (void) ep;
+}
+#endif
+
+/* A refused packet is held, and offered once more after out_held is
+ * visible. The reader may run on the other core: it makes room, then
+ * checks out_held to resume the endpoint. Without the second offer, a
+ * reader that made room after the refusal but checked out_held before it
+ * was set would leave the endpoint held with nothing to read, and an
+ * application that reads only when data is available would never read
+ * again. With it, either the second offer finds the room or the reader
+ * sees out_held. A refusal must therefore leave the owner able to take the
+ * same packet again. */
+static bool offer_packet(usb_endpoint_t *ep, const uint8_t *packet, uint16_t len) {
+    if (ep->handler.out_packet(ep, ep->context, packet, len)) {
+        return true;
+    }
+
+    after_refusal(ep);
+    ep->out_held = true;
+    usb_memory_barrier();
+
+    if (!ep->handler.out_packet(ep, ep->context, packet, len)) {
+        return false;
+    }
+
+    ep->out_held = false;
+    return true;
+}
+
 /* Deliver each received packet to the owner in order, copied out of the
  * DPRAM first so that owners may use memcpy() on it. A packet the owner
  * refuses stays in its buffer, the controller NAKs further packets for
@@ -573,8 +628,7 @@ static void out_deliver_packets(usb_endpoint_t *ep) {
 
         usb_dpram_read(packet, dpram_for(ep, buffer), len);
 
-        if (!ep->handler.out_packet(ep, ep->context, packet, len)) {
-            ep->out_held = true;
+        if (!offer_packet(ep, packet, len)) {
             return;
         }
 
@@ -670,9 +724,7 @@ void usb_endpoint_set_halt(usb_endpoint_t *ep, bool halted) {
     }
 
     if (halted) {
-        buffers_abort(ep);
-        ep->buffer_control[0] = USB_BUF_STALL;
-        ep->buffer_control[1] = USB_BUF_STALL;
+        buffers_abort(ep, USB_BUF_STALL);
         ep->armed[0] = false;
         ep->armed[1] = false;
         ep->pending[0] = false;

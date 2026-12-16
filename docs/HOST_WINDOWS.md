@@ -270,8 +270,10 @@ reg delete HKLM\SYSTEM\CurrentControlSet\Control\usbflags\2E8A00110100 /f
 
 The key is vendor ID + product ID + device version in hex, no separators:
 `ncm_raw` defaults to `2E8A000E0100`, `ncm_ntp` `2E8A00110100`, `ncm_http`
-`2E8A00120100`, `ncm_iperf` `2E8A00130100`. Inside, `osvc` = `01` plus a request code means the device
-answered; `00 00` means it did not and will not be asked again.
+`2E8A00120100`, `ncm_iperf` `2E8A00130100`, `ssh_server` `2E8A00140100`
+and `ssh_client` `2E8A00170100`. Inside, `osvc` = `01` plus a request code
+means the device answered; `00 00` means it did not and will not be asked
+again.
 
 Then uninstall the device in Device Manager and replug.
 `reg import %USERPROFILE%\Desktop\usbflags-backup.reg` restores it.

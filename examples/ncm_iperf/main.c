@@ -1856,9 +1856,9 @@ int main(void) {
  * A note on the vendor and product id above. 0x2E8A is Raspberry Pi's, and
  * the product ids in their range are theirs to assign: these examples use
  * one for convenience on a desk, not as something to ship. ncm_raw uses
- * 0x000E, ncm_ntp 0x0011, ncm_http 0x0012 and this one 0x0013, so that a
- * machine which has seen one does not apply its cached answers to another.
- * 0x0010 is left unused.
+ * 0x000E, ncm_ntp 0x0011, ncm_http 0x0012, this one 0x0013, ssh_server
+ * 0x0014 and ssh_client 0x0017, so that a machine which has seen one does
+ * not apply its cached answers to another. 0x0010 is hid_joystick's.
  *
  * Several product ids in that range are already taken and must be avoided,
  * as listed in picotool's picoboot_connection.h:

@@ -127,7 +127,7 @@ static void start_ssh(void) {
 int main(void) {
     static const usb_device_config_t device_config = {
         .vendor_id = 0x2E8A,
-        .product_id = 0x0013,
+        .product_id = 0x0017,           /* its own: Windows caches NCM answers per id */
         .device_version = 0x0100,
         .manufacturer = "Serialcomms",
         .product = "Pico SSH client",
