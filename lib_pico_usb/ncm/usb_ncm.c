@@ -536,9 +536,21 @@ static bool tx_send_next_packet(usb_ncm_t *ncm) {
     return true;
 }
 
+/* Buffers free now that were not after the last fill are packets the host
+ * has read since, or ones a halt or a new data session threw away */
+static void tx_count_packets_taken(usb_ncm_t *ncm) {
+    uint8_t free_now = usb_endpoint_in_free_buffers(ncm->in_ep);
+
+    if (free_now > ncm->tx_buffers_free) {
+        ncm->tx_packets_taken += (uint32_t) (free_now - ncm->tx_buffers_free);
+    }
+}
+
 /* Keep the two hardware buffers busy: finish the block in flight, then the
  * empty packet it may need, then start another from the queue */
 static void tx_fill_endpoint(usb_ncm_t *ncm) {
+    tx_count_packets_taken(ncm);
+
     while (usb_endpoint_in_free_buffers(ncm->in_ep) > 0) {
         if (ncm->tx_ntb_len > 0) {
             if (!tx_send_next_packet(ncm)) {
@@ -559,6 +571,8 @@ static void tx_fill_endpoint(usb_ncm_t *ncm) {
             break;
         }
     }
+
+    ncm->tx_buffers_free = usb_endpoint_in_free_buffers(ncm->in_ep);
 }
 
 static void tx_in_ready(usb_endpoint_t *ep, void *context) {
@@ -1073,6 +1087,7 @@ static bool data_endpoints_open(usb_ncm_t *ncm) {
         return false;
     }
 
+    ncm->tx_buffers_free = usb_endpoint_in_free_buffers(ncm->in_ep);
     ncm->data_enabled = true;
 
     return true;
@@ -1771,6 +1786,25 @@ bool usb_ncm_write_frame(usb_ncm_t *ncm, const uint8_t *frame, uint16_t len) {
     usb_endpoint_request_service(ep);
 
     return true;
+}
+
+/* Read in the order a frame moves, queue to block to endpoint, so one on
+ * its way is seen at the stage it has reached */
+bool usb_ncm_transmit_idle(const usb_ncm_t *ncm) {
+    const usb_endpoint_t *ep = ncm->in_ep;      /* read once: the interrupt may clear it */
+
+    if (ep == NULL) {
+        return true;
+    }
+
+    return usb_ring_buffer_is_empty(&ncm->tx_queue)
+           && ncm->tx_ntb_len == 0
+           && !ncm->tx_zero_length_needed
+           && usb_endpoint_in_is_idle(ep);
+}
+
+uint32_t usb_ncm_packets_taken(const usb_ncm_t *ncm) {
+    return ncm->tx_packets_taken;
 }
 
 /* --- counters --- */

@@ -147,6 +147,8 @@ struct usb_ncm {
     uint16_t tx_ntb_sent;               /* bytes handed to the endpoint */
     uint16_t tx_sequence;               /* wSequence of the next block */
     bool tx_zero_length_needed;         /* block was an exact multiple of 64 */
+    uint8_t tx_buffers_free;            /* endpoint buffers free after the last fill */
+    volatile uint32_t tx_packets_taken; /* bulk IN packets the host has read */
 
     /* Receive: one NTB at a time, parsed in place */
     uint8_t rx_ntb[PICO_USB_NCM_NTB_OUT_SIZE];
@@ -226,6 +228,22 @@ uint32_t usb_ncm_write_available(const usb_ncm_t *ncm);
 
 /* True when usb_ncm_write_frame() would accept a frame of len bytes */
 bool usb_ncm_can_write_frame(const usb_ncm_t *ncm, uint16_t len);
+
+/* Whether the host is reading. A host that has taken its network interface
+ * down stops polling the bulk IN endpoint and says nothing: all the device
+ * sees is frames queued and none leaving.
+ *
+ * usb_ncm_transmit_idle() is true with no frame queued, no block part sent
+ * and nothing in the endpoint. usb_ncm_packets_taken() counts the bulk IN
+ * packets the host has read; it also moves when a halt or a new data
+ * session empties the endpoint. Not idle and the count unchanged over a
+ * second or more is a host that is not reading.
+ *
+ * Both may be called from thread context on either core. On the core the
+ * USB interrupt does not run on, idle can read true for the moment a frame
+ * is between the queue and its block. */
+bool usb_ncm_transmit_idle(const usb_ncm_t *ncm);
+uint32_t usb_ncm_packets_taken(const usb_ncm_t *ncm);
 
 /* --- counters --- */
 

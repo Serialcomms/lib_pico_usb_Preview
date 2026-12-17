@@ -3225,6 +3225,44 @@ TEST(test_ncm_transmit_single_frame) {
     CHECK_EQ(usb_device_get_stats()->in_buffer_busy, 0);
 }
 
+/* A host that stops polling the bulk IN endpoint leaves the block where it
+ * is and the count of packets taken where it was */
+TEST(test_ncm_transmit_progress_follows_the_host_reading) {
+    uint8_t frame[90];
+    uint8_t packet[64];
+    uint16_t len;
+    uint32_t taken;
+
+    bring_up_ncm(&ncm_polled_callbacks);
+    CHECK_EQ(enumerate(), SIM_OK);
+    ncm_enable_data();
+
+    CHECK(usb_ncm_transmit_idle(&net));
+    taken = usb_ncm_packets_taken(&net);
+
+    /* 120 bytes of block: two packets, both in the endpoint and neither read */
+    make_frame(frame, sizeof(frame), 7);
+    CHECK(usb_ncm_write_frame(&net, frame, sizeof(frame)));
+    sim_run_interrupts();
+    CHECK(!usb_ncm_transmit_idle(&net));
+    CHECK_EQ(usb_ncm_packets_taken(&net), taken);
+
+    /* More queued behind it is not progress */
+    CHECK(usb_ncm_write_frame(&net, frame, sizeof(frame)));
+    sim_run_interrupts();
+    CHECK_EQ(usb_ncm_packets_taken(&net), taken);
+
+    CHECK_EQ(sim_in_poll(NCM_BULK_EP, packet, &len), SIM_OK);
+    CHECK_EQ(usb_ncm_packets_taken(&net), taken + 1);
+    CHECK(!usb_ncm_transmit_idle(&net));
+
+    while (sim_in_poll(NCM_BULK_EP, packet, &len) == SIM_OK) {
+    }
+
+    CHECK(usb_ncm_transmit_idle(&net));
+    CHECK_EQ(usb_ncm_packets_taken(&net), taken + 4);
+}
+
 /* Several frames queued before the host asks for any come back aggregated
  * into one block, which is the whole point of NCM on a 64 byte endpoint */
 TEST(test_ncm_transmit_aggregates) {
@@ -8547,6 +8585,7 @@ int main(void) {
     run_test_ncm_transmit_queue_recovers_from_lost_framing();
     run_test_ncm_transmit_pads_are_cleared();
     run_test_ncm_transmit_single_frame();
+    run_test_ncm_transmit_progress_follows_the_host_reading();
     run_test_ncm_transmit_aggregates();
     run_test_ncm_transmit_mtu_frame();
     run_test_ncm_transmit_zero_length_packet();
