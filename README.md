@@ -1,5 +1,8 @@
 # lib_pico_usb
 
+> **This repository is no longer updated.** Development continues in
+> [lib_pico_usb_rc1](https://github.com/Serialcomms/lib_pico_usb_rc1).
+
 A small, readable USB device stack for the Raspberry Pi RP2040 and RP2350,
 written for the Pico C SDK as a replacement for TinyUSB in C projects.
 
